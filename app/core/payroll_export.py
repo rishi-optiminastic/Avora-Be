@@ -2,7 +2,9 @@
 
 Pure and deterministic (no I/O beyond an in-memory buffer). Given the per-employee
 rows for a month, produce a single flat sheet in the 41-column Indian payroll
-register layout (one row per employee) and return the raw bytes.
+register layout (one row per employee) and return the raw bytes. The sheet opens
+with a band of one-line formulas, then the headings, then the employees - so the
+rate behind a figure is readable over the figure itself.
 
 Money is written as whole-currency **numbers** so totals sum in Excel; day counts
 (Base Days / Loss Of Pay / Effective Paid Days) use a fixed 30-day base per the
@@ -209,8 +211,52 @@ _COLUMNS: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+# The one-line derivation printed ABOVE each heading on the register itself, so
+# a reader checks a number without leaving the row. The `Formulas` sheet keeps
+# the full sentence; this is the version that fits over a column.
+#
+# Keyed by FIELD NAME, not position: a caption follows its column when the
+# register is reordered. `{...}` placeholders come from `_rate_text`, including
+# `c_<field>` - that column's letter - so "= Basic + HRA" is written as the cell
+# references a reader can actually follow, and can never name the wrong column.
+# A column with nothing to derive (a name, a bank detail) has no caption.
+_CAPTIONS: dict[str, str] = {
+    "ctc_annual": "= monthly CTC x 12",
+    "gross_annual": "= full-month Gross x 12",
+    "base_days": "calendar days on payroll",
+    "loss_of_pay": "elapsed working days unpaid",
+    "effective_paid_days": "= {c_base_days} - {c_loss_of_pay}",
+    "basic": "{basic_pct}% of CTC, x paid / {total_days}",
+    "hra": "{hra_pct}% of Basic, prorated",
+    "fixed_allowance": "= Gross - Basic - HRA",
+    "reimbursement": "always 0",
+    "total_reimbursements": "always 0",
+    "fixed_monthly_earnings": "= {c_basic} + {c_hra} + {c_fixed_allowance}",
+    "fixed_monthly_costs": "= prorated CTC (earnings + employer PF)",
+    "total_earnings": "= {c_fixed_monthly_earnings} + earning adjustments",
+    "epf_employee": "{pf_pct}% of Basic, max {pf_cap} a month",
+    "epf_employer": "= {c_epf_employee} - {c_eps_employer}",
+    "eps_employer": "{eps_rate}% of Basic up to {pf_ceiling}, max {eps_cap}",
+    "edli_employer": "{edli_rate}% of Basic up to {pf_ceiling}",
+    "epf_admin_employer": "{admin_rate}% of Basic, uncapped",
+    "total_employer_contributions": (
+        "= {c_epf_employer} + {c_eps_employer} + {c_edli_employer} + {c_epf_admin_employer}"
+    ),
+    "income_tax": "{income_tax_short}",
+    "professional_tax": "{professional_tax_short}",
+    "total_deductions": (
+        "= {c_epf_employee} + {c_income_tax} + {c_professional_tax} + deduction adjustments"
+    ),
+    "gross_pay": "= {c_total_earnings}",
+    "net_monthly_total_pay": "= {c_total_earnings} - {c_total_deductions}",
+    "reimbursement_pay": "approved expense claims repaid",
+    "total_pay": "= {c_net_monthly_total_pay} + {c_reimbursement_pay}",
+}
+
 _HEADER_FILL = PatternFill("solid", fgColor="5A48E0")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
+_CAPTION_FILL = PatternFill("solid", fgColor="EFECFD")
+_CAPTION_FONT = Font(italic=True, size=9, color="4B3FAE")
 
 
 def fmt_register_date(value: date | None) -> str:
@@ -280,6 +326,8 @@ class PayrollExportRow:
 
 # Fail loudly if the dataclass and the column spec ever drift apart.
 assert {name for _h, name, _k, _f in _COLUMNS} == {f.name for f in fields(PayrollExportRow)}
+# A caption for a column that no longer exists would silently print nowhere.
+assert set(_CAPTIONS) <= {name for _h, name, _k, _f in _COLUMNS}
 
 
 def _autofit(ws: Worksheet, rows: list[PayrollExportRow]) -> None:
@@ -295,6 +343,13 @@ _SECTION_FONT = Font(bold=True, size=11, color="5A48E0")
 _LABEL_FONT = Font(bold=True)
 
 FORMULAS_SHEET = "Formulas"
+
+# `c_<field>` -> the column's spreadsheet letter, so a caption can say "= R - S"
+# in references the reader can follow across the row. Derived from `_COLUMNS`,
+# never typed, so reordering a column rewrites every caption that cites it.
+_COLUMN_LETTERS: dict[str, str] = {
+    f"c_{name}": get_column_letter(idx) for idx, (_h, name, _k, _f) in enumerate(_COLUMNS, start=1)
+}
 
 
 def _rate_text(config: CalcConfig, *, total_days: int) -> dict[str, str]:
@@ -314,13 +369,23 @@ def _rate_text(config: CalcConfig, *, total_days: int) -> dict[str, str]:
         if config.deduct_income_tax
         else "Not withheld. Income tax is switched off in Payroll settings."
     )
+    pt_regular = config.professional_tax_minor // 100
+    pt_feb = config.professional_tax_feb_minor // 100
+    pt_exempt = config.professional_tax_exempt_upto_minor // 100
     professional_tax = (
-        f"{config.professional_tax_minor // 100:,} a month and "
-        f"{config.professional_tax_feb_minor // 100:,} in February. Flat, never prorated. "
-        f"NIL for a female employee whose full-month gross is "
-        f"{config.professional_tax_exempt_upto_minor // 100:,} or less."
+        f"{pt_regular:,} a month and {pt_feb:,} in February. Flat, never prorated. "
+        f"NIL for a female employee whose full-month gross is {pt_exempt:,} or less."
     )
     return {
+        **_COLUMN_LETTERS,
+        "income_tax_short": (
+            "new-regime TDS, flat monthly"
+            if config.deduct_income_tax
+            else "not withheld (off in settings)"
+        ),
+        "professional_tax_short": (
+            f"{pt_regular:,} a month, {pt_feb:,} in Feb; nil for women on {pt_exempt:,} or less"
+        ),
         "basic_pct": str(config.basic_pct),
         "hra_pct": str(config.hra_pct),
         "pf_pct": str(config.pf_pct),
@@ -456,17 +521,36 @@ def build_payroll_xlsx(
 
     Two sheets: the register itself, and a `Formulas` sheet stating how each of
     its columns was derived from the settings actually in force for `month_label`.
+
+    On the register, row 1 carries the one-line derivation for each column, row 2
+    the heading, and the employees start at row 3.
     """
     wb = Workbook()
     ws = cast(Worksheet, wb.active)  # a fresh Workbook always has an active sheet
     ws.title = "Payrun Employee Salary statemen"  # 31-char cap (matches the reference)
 
+    # Row 1 states how the column below it is worked out, row 2 names it. HR was
+    # reading the register beside a separate sheet to check a figure; the rule
+    # now sits over the number it produced.
+    rates = _rate_text(config, total_days=total_days)
+    ws.append(
+        [
+            caption.format_map(rates) if (caption := _CAPTIONS.get(name)) else None
+            for _h, name, _k, _f in _COLUMNS
+        ]
+    )
     ws.append([header for header, _name, _kind, _formula in _COLUMNS])
+    centred = Alignment(horizontal="center", vertical="center", wrap_text=True)
     for col in range(1, len(_COLUMNS) + 1):
-        cell = ws.cell(row=1, column=col)
+        caption_cell = ws.cell(row=1, column=col)
+        caption_cell.fill = _CAPTION_FILL
+        caption_cell.font = _CAPTION_FONT
+        caption_cell.alignment = centred
+        cell = ws.cell(row=2, column=col)
         cell.fill = _HEADER_FILL
         cell.font = _HEADER_FONT
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.alignment = centred
+    ws.row_dimensions[1].height = 30
 
     for row in rows:
         ws.append(row.as_cells())
@@ -477,7 +561,7 @@ def build_payroll_xlsx(
             elif kind == _DAYS:
                 ws.cell(row=written, column=col).number_format = "0.00"
 
-    ws.freeze_panes = "A2"
+    ws.freeze_panes = "A3"
     _autofit(ws, rows)
 
     _write_formulas_sheet(

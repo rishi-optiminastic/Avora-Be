@@ -15,6 +15,7 @@ from io import BytesIO
 import pytest
 from httpx import AsyncClient
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -29,6 +30,7 @@ from app.core.payroll import (
     weekdays_in_month,
     working_days_between,
 )
+from app.core.payroll_export import _COLUMNS, PayrollExportRow, build_payroll_xlsx
 from app.models.employee import Employee, EmployeeStatus, Gender, Role
 from app.services.payroll_service import PayrollService
 from tests.conftest import _Seed, auth_headers
@@ -449,6 +451,41 @@ def _formula_rows(content: bytes) -> dict[str, str]:
     return {str(r[1]): str(r[2]) for r in rows[start:] if r[1]}
 
 
+def test_register_prints_its_formulas_above_the_headings() -> None:
+    """Row 1 is the derivation, row 2 the heading, row 3 the first employee.
+
+    The cross-references are written as the letters of the columns they name, so
+    a reader can check `Net Monthly Total Pay` against the two cells it came from
+    without leaving the row, and reordering a column cannot leave a caption
+    pointing at the wrong one.
+    """
+    blank: dict[str, object] = {
+        name: ("" if kind == "text" else 0) for _h, name, kind, _f in _COLUMNS
+    }
+    row = PayrollExportRow(**{**blank, "employee_name": "Asha", "basic": 15_000})  # type: ignore[arg-type]
+    content = build_payroll_xlsx(
+        [row], month_label="December 2026", currency="INR", config=CalcConfig(), total_days=31
+    )
+    ws = load_workbook(BytesIO(content))["Payrun Employee Salary statemen"]
+    captions = {
+        str(ws.cell(row=2, column=i).value): ws.cell(row=1, column=i).value
+        for i in range(1, len(_COLUMNS) + 1)
+    }
+    letter = {name: get_column_letter(i) for i, (_h, name, _k, _f) in enumerate(_COLUMNS, start=1)}
+
+    assert ws.cell(row=3, column=4).value == "Asha"  # employees start below both bands
+    assert ws.freeze_panes == "A3"
+    assert captions["Basic"] == "30% of CTC, x paid / 31"
+    assert captions["EPF Contribution"] == "12% of Basic, max 3,000 a month"
+    assert captions["Maharashtra Professional Tax"] == (
+        "200 a month, 300 in Feb; nil for women on 25,000 or less"
+    )
+    assert captions["Net Monthly Total Pay"] == (
+        f"= {letter['total_earnings']} - {letter['total_deductions']}"
+    )
+    assert captions["Employee Name"] is None  # nothing to derive, nothing printed
+
+
 def _formula_sheet_text(content: bytes) -> str:
     ws = load_workbook(BytesIO(content))["Formulas"]
     return "\n".join(
@@ -479,7 +516,7 @@ async def test_export_carries_a_formula_for_every_column(
     wb = load_workbook(BytesIO(res.content))
     assert wb.sheetnames == ["Payrun Employee Salary statemen", "Formulas"]
 
-    register_headers = [c.value for c in wb["Payrun Employee Salary statemen"][1]]
+    register_headers = [c.value for c in wb["Payrun Employee Salary statemen"][2]]
     formulas = _formula_rows(res.content)
     # Every column is explained, and nothing is explained that is not a column.
     assert list(formulas) == register_headers
@@ -565,8 +602,8 @@ def _sheet_row_by_name(content: bytes, name: str) -> dict[str, object]:
     """Load the register and return the {header: value} row for one employee."""
     ws = load_workbook(BytesIO(content)).active
     assert ws is not None
-    headers = [c.value for c in ws[1]]
-    for row in ws.iter_rows(min_row=2, values_only=True):
+    headers = [c.value for c in ws[2]]
+    for row in ws.iter_rows(min_row=3, values_only=True):
         cells = dict(zip(headers, row, strict=False))
         if cells.get("Employee Name") == name:
             return cells
@@ -610,7 +647,7 @@ async def test_export_register_columns_and_consistency(
     )
     ws = load_workbook(BytesIO(res.content)).active
     assert ws is not None
-    headers = [c.value for c in ws[1]]
+    headers = [c.value for c in ws[2]]
     assert len(headers) == 41
     assert headers[0] == "Period"
     # The three pay columns close the sheet, in the order finance reads them.
@@ -992,9 +1029,9 @@ async def test_the_register_pays_a_joiner_a_part_month_too(
     assert resp.status_code == 200, resp.text
     sheet = load_workbook(BytesIO(resp.content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     rows = {
-        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=2, values_only=True)
+        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=3, values_only=True)
     }
     row = rows[seed.report.full_name]
 
@@ -1036,9 +1073,9 @@ async def test_the_register_still_gives_everyone_else_a_full_30_day_base(
     )
     sheet = load_workbook(BytesIO(resp.content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     rows = {
-        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=2, values_only=True)
+        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=3, values_only=True)
     }
     row = rows[seed.report.full_name]
     assert row[header.index("Base Days")] == pytest.approx(30.0)
@@ -1082,9 +1119,9 @@ async def test_someone_who_has_not_joined_yet_is_paid_nothing_anywhere(
     )
     sheet = load_workbook(BytesIO(export.content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     rows = {
-        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=2, values_only=True)
+        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=3, values_only=True)
     }
     row = rows[seed.report.full_name]
     assert row[header.index("Base Days")] == pytest.approx(0.0)
@@ -1141,9 +1178,9 @@ async def test_editing_payable_days_moves_the_money_on_screen_and_in_the_registe
     )
     sheet = load_workbook(BytesIO(export.content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     rows = {
-        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=2, values_only=True)
+        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=3, values_only=True)
     }
     row = rows[seed.report.full_name]
     assert row[header.index("Effective Paid Days")] == pytest.approx(15.0)
@@ -1279,9 +1316,9 @@ async def test_pf_can_be_turned_off_for_one_employee_without_touching_anyone_els
     )
     sheet = load_workbook(BytesIO(export.content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     rows = {
-        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=2, values_only=True)
+        r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=3, values_only=True)
     }
     epf = header.index("EPF Contribution")
     epf_er = header.index("EPF Contribution Employer")
@@ -1424,7 +1461,7 @@ async def test_the_register_reports_exactly_what_the_screen_shows(
     assert export.status_code == 200, export.text
     sheet = load_workbook(BytesIO(export.content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     name_i = header.index("Employee Name")
     # `net_minor` on screen already includes the approved reimbursement, so the
     # column that has to match it is the total, not salary alone.
@@ -1432,7 +1469,7 @@ async def test_the_register_reports_exactly_what_the_screen_shows(
     reimb_i = header.index("Reimbursement Pay")
     salary_i = header.index("Net Monthly Total Pay")
 
-    rows = {r[name_i]: r for r in sheet.iter_rows(min_row=2, values_only=True) if r[name_i]}
+    rows = {r[name_i]: r for r in sheet.iter_rows(min_row=3, values_only=True) if r[name_i]}
     for name, net_minor in on_screen.items():
         assert name in rows, f"{name} missing from the register"
         assert rows[name][net_i] == pytest.approx(round(net_minor / 100), abs=1), (
@@ -1476,10 +1513,10 @@ async def test_nobody_is_paid_a_negative_amount(
     export = await client.get("/api/v1/payroll/export?month=2099-06", headers=headers)
     sheet = load_workbook(BytesIO(export.content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     rows = {
         r[header.index("Employee Name")]: r
-        for r in sheet.iter_rows(min_row=2, values_only=True)
+        for r in sheet.iter_rows(min_row=3, values_only=True)
         if r[header.index("Employee Name")]
     }
     assert rows[seed.report.full_name][header.index("Total Pay")] == 0
@@ -1536,9 +1573,9 @@ async def _approved_claim_for(
 def _rows(content: bytes) -> tuple[list[str | None], dict[str, tuple[object, ...]]]:
     sheet = load_workbook(BytesIO(content)).active
     assert sheet is not None
-    header = [c.value for c in sheet[1]]
+    header = [c.value for c in sheet[2]]
     name_i = header.index("Employee Name")
-    return header, {r[name_i]: r for r in sheet.iter_rows(min_row=2, values_only=True) if r[name_i]}
+    return header, {r[name_i]: r for r in sheet.iter_rows(min_row=3, values_only=True) if r[name_i]}
 
 
 async def test_reimbursements_can_ride_with_payroll_or_be_paid_separately(
