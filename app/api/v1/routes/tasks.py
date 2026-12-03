@@ -212,7 +212,8 @@ async def add_task_collaborator(
     service: TaskServiceDep,
 ) -> TaskRead:
     """Add a collaborator (view + comment-level). Allowed for the assigner, the
-    assignee, or a manager/admin who can see the task and the added person."""
+    assignee, or a manager/admin who can see the task - and only for someone the
+    caller could assign the task to outright, grants included."""
     task = await service.add_collaborator(caller, task_id, payload.employee_id)
     return TaskRead.model_validate(task)
 

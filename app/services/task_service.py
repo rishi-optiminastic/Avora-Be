@@ -596,6 +596,7 @@ class TaskService:
     async def _task_for_collaborator_change(self, caller: CurrentUser, task_id: uuid.UUID) -> Task:
         """Fetch a task the caller may change the collaborators of. Only the
         assigner, the assignee, or a manager/admin who can see it qualifies."""
+        # (Who may be ADDED is a separate question, answered by `_can_assign_to`.)
         task = await self._tasks.get_in_scope(caller, task_id)
         if task is None:
             raise NotFoundError()
@@ -611,12 +612,17 @@ class TaskService:
         self, caller: CurrentUser, task_id: uuid.UUID, employee_id: uuid.UUID
     ) -> Task:
         task = await self._task_for_collaborator_change(caller, task_id)
-        # The person added must be someone the caller can see, or, for a task
-        # lead, anyone on staff: they may already assign to that whole roster.
-        if not (
-            await self._employees.can_read(caller, employee_id)
-            or (caller.assigns_org_wide and await self._is_staff(employee_id))
-        ):
+        # Anyone the caller could hand the WHOLE task to may also be added to it.
+        # A collaborator only reads and comments, so it is strictly the smaller
+        # ask, and reusing `_can_assign_to` keeps the two rules from drifting.
+        #
+        # This used to test `can_read`, which counts the reporting tree but not
+        # the explicit assignment grants. The picker is built from
+        # `list_assignable`, which DOES count them, so every granted person was
+        # offered in the dropdown and then refused by the API - a manager with a
+        # grant could put someone on a task as its assignee but not as a
+        # collaborator on it.
+        if not await self._can_assign_to(caller, employee_id):
             raise AuthorizationError()
         await self._tasks.add_collaborator(task_id, employee_id)
         await self._tasks.reload_collaborators(task)

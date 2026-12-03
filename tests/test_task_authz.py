@@ -693,6 +693,45 @@ async def test_grant_lets_manager_assign_outside_their_reports(
     assert resp.json()["assigned_by_id"] == str(seed.manager.id)
 
 
+async def test_grant_lets_manager_add_outsider_as_collaborator(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    """The picker offers granted people, so the API must accept them.
+
+    The collaborator gate tested `can_read`, which the grant deliberately does
+    not widen, while the dropdown is built from the assignable list, which the
+    grant does widen. A manager could therefore hand the outsider the whole
+    task but not add them to one - the API refused a name its own picker had
+    just offered.
+    """
+    await _grant(client, settings, seed, [str(seed.outsider.id)])
+    task = await _create_as(client, settings, seed.manager, str(seed.report.id))
+
+    resp = await client.post(
+        f"/api/v1/tasks/{task['id']}/collaborators",
+        json={"employee_id": str(seed.outsider.id)},
+        headers=auth_headers(settings, seed.manager),
+    )
+    assert resp.status_code == 200, resp.text
+    assert str(seed.outsider.id) in resp.json()["collaborator_ids"]
+
+
+async def test_revoked_grant_stops_collaborator_adds_too(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    """Taking the grant away closes the collaborator route with the assign one."""
+    await _grant(client, settings, seed, [str(seed.outsider.id)])
+    await _grant(client, settings, seed, [])
+    task = await _create_as(client, settings, seed.manager, str(seed.report.id))
+
+    resp = await client.post(
+        f"/api/v1/tasks/{task['id']}/collaborators",
+        json={"employee_id": str(seed.outsider.id)},
+        headers=auth_headers(settings, seed.manager),
+    )
+    assert resp.status_code == 403
+
+
 async def test_grant_does_not_widen_the_read_scope(
     client: AsyncClient, settings: Settings, seed: _Seed
 ) -> None:
@@ -938,7 +977,12 @@ async def test_bulk_create_carries_every_field_including_status(
     """The bulk flow is the board's import path, so a row that names a project,
     a due date or a status has to arrive with them. `status` in particular was
     accepted by the schema and dropped by the repository, which is worse than
-    rejecting it: the caller sees 201 and the wrong row."""
+    rejecting it: the caller sees 201 and the wrong row.
+
+    The due date is relative, not a literal: `TaskCreate._due_not_in_past`
+    refuses a clearly-past date, so a hardcoded one turns this test red on a
+    date nobody chose."""
+    due = (datetime.now(UTC) + timedelta(days=7)).date()
     resp = await client.post(
         "/api/v1/tasks/bulk",
         json={
@@ -950,7 +994,7 @@ async def test_bulk_create_carries_every_field_including_status(
                     "priority": "high",
                     "project": "Screen Studio",
                     "description": "Carried over from the meeting",
-                    "due_date": "2026-12-01T00:00:00Z",
+                    "due_date": f"{due}T00:00:00Z",
                 },
                 {"title": "Not started", "assignee_id": str(seed.report.id)},
             ]
@@ -964,6 +1008,6 @@ async def test_bulk_create_carries_every_field_including_status(
     assert first["priority"] == "high"
     assert first["project"] == "Screen Studio"
     assert first["description"] == "Carried over from the meeting"
-    assert first["due_date"].startswith("2026-12-01")
+    assert first["due_date"].startswith(str(due))
     # Left out entirely, it still defaults the way the column does.
     assert second["status"] == "todo"
