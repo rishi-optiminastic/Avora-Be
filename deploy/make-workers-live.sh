@@ -116,6 +116,20 @@ async def main():
 asyncio.run(main())
 "
 
+# The API's environment goes through a file, not through an unquoted $(...).
+# Six of its values contain spaces - GOOGLE_SA_PRIVATE_KEY holds a PEM key
+# beginning "-----BEGIN PRIVATE KEY-----" - so expanding `--env KEY=VALUE`
+# word-split the key and handed docker "PRIVATE" as an image name:
+#   docker: invalid reference format: repository name (library/PRIVATE) ...
+# It died on the FIRST scheduler, after the loop had already stopped the
+# duplicates, which left EOD with no scheduler at all until someone noticed.
+# No value contains a newline, so --env-file (one KEY=VALUE per line, no quote
+# processing) carries every one of them intact.
+ENV_FILE="$(mktemp /root/.avora-worker-env.XXXXXX)"
+chmod 600 "$ENV_FILE"
+trap 'shred -u "$ENV_FILE" 2>/dev/null || rm -f "$ENV_FILE"' EXIT
+docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$API" > "$ENV_FILE"
+
 echo "==> Starting the five missing schedulers on the live database"
 for entry in "${MISSING[@]}"; do
   name="${entry%%:*}"
@@ -143,7 +157,7 @@ for entry in "${MISSING[@]}"; do
     --name "$container" \
     --network "$NETWORK" \
     --restart unless-stopped \
-    $(docker inspect -f '{{range .Config.Env}}--env {{.}} {{end}}' "$API") \
+    --env-file "$ENV_FILE" \
     "$IMAGE" python -m "$module"
   echo "    started $container -> $module"
 done

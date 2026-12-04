@@ -93,6 +93,14 @@ class CompensationService:
             raise AuthorizationError()
         employee = await self._active_employee(employee_id)
         current = await self._compensation.get_for_employee(employee_id)
+        # `pf_enabled` is deliberately NOT in this list. Circle has no PF input:
+        # it derives the flag from an employee's `ctcBreakdown`, a key no Circle
+        # record actually carries, so its reply always says None and the sync
+        # keeps whatever Avora holds. Refusing the edit here too left the flag
+        # frozen at whatever it was when the person was linked, editable in
+        # neither system - and the UI sent HR to Circle to change a field Circle
+        # does not have. Avora owns it until Circle grows somewhere to set it;
+        # `apply_circle` still writes it the day Circle sends a real value.
         refuse_circle_owned_changes(
             employee,
             _pay_of(current) if current else None,
@@ -100,7 +108,6 @@ class CompensationService:
                 "amount_minor": data.amount_minor,
                 "currency": data.currency.upper(),
                 "period": data.period,
-                "pf_enabled": data.pf_enabled,
             },
             label="Pay",
         )
@@ -141,9 +148,10 @@ class CompensationService:
 
 
 def _pay_of(record: Compensation) -> dict[str, object]:
+    """The pay fields Circle owns, to compare an incoming edit against. PF is
+    not among them - see `set` for why Avora keeps that one."""
     return {
         "amount_minor": record.amount_minor,
         "currency": record.currency,
         "period": record.period,
-        "pf_enabled": record.pf_enabled,
     }

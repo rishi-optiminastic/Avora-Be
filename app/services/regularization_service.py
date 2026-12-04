@@ -1,16 +1,27 @@
 """Regularization business rules.
 
-An employee requests regularization for their own late day. Their direct manager
-or HR approves or rejects it (never their own) - the same rule as leave; approval
-spends one of the employee's monthly credits (capped by the policy's
-`monthly_regularizations`) and makes that day classify as FULL_DAY. Reads are
+An employee asks to correct one of their own days. Their direct manager or HR
+approves or rejects it (never their own) - the same rule as leave. Reads are
 scoped; writes are audited; the requester is told the outcome.
+
+Approval does one of two things, depending on what was asked for:
+
+* **No times given** - a credit. Spends one of the employee's monthly credits
+  (capped by the policy's `monthly_regularizations`) and forces the day to
+  FULL_DAY whatever the hours say.
+
+* **Times given** - a correction for a punch they forgot. Writes the stated
+  times onto that day's work session and spends no credit. The day then faces
+  the ordinary hours bar on its corrected hours, so this states a fact rather
+  than granting an outcome: six real hours is still a half day.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from app.core.exceptions import AuthorizationError, NotFoundError, ValidationError
 from app.models.employee import Role
@@ -19,6 +30,7 @@ from app.models.regularization import Regularization, RegularizationStatus
 from app.repositories.audit import AuditRepository
 from app.repositories.employee import EmployeeRepository
 from app.repositories.regularization import RegularizationRepository
+from app.repositories.work_session import WorkSessionRepository
 from app.schemas.auth import CurrentUser
 from app.schemas.regularization import RegularizationCreate, RegularizationReview
 from app.services.attendance_policy_service import AttendancePolicyService
@@ -35,7 +47,9 @@ class RegularizationService:
         policy: AttendancePolicyService,
         audit: AuditRepository,
         notifications: NotificationService,
+        sessions: WorkSessionRepository,
     ) -> None:
+        self._sessions = sessions
         self._regs = regularizations
         self._employees = employees
         self._policy = policy
@@ -46,8 +60,14 @@ class RegularizationService:
         existing = await self._regs.get_active_for_day(caller.employee_id, payload.day)
         if existing is not None:
             raise ValidationError("A regularization for that day already exists.")
+        if payload.requested_clock_out_at is not None:
+            await self._check_times_belong_to_day(payload)
         reg = await self._regs.create(
-            employee_id=caller.employee_id, day=payload.day, reason=payload.reason
+            employee_id=caller.employee_id,
+            day=payload.day,
+            reason=payload.reason,
+            requested_clock_in_at=payload.requested_clock_in_at,
+            requested_clock_out_at=payload.requested_clock_out_at,
         )
         await self._audit.append(
             actor=str(caller.employee_id),
@@ -129,10 +149,15 @@ class RegularizationService:
             raise ValidationError("This regularization was already reviewed.")
 
         if payload.approve:
-            limit = (await self._policy.spec()).monthly_regularizations
-            used = await self._regs.count_approved_in_month(reg.employee_id, reg.day[:7])
-            if used >= limit:
-                raise ValidationError("No regularization credits left this month.")
+            if reg.requested_clock_out_at is not None:
+                # A correction: write the real times onto the day and let the
+                # ordinary rules judge them. No credit - see the module docstring.
+                await self._apply_correction(reg)
+            else:
+                limit = (await self._policy.spec()).monthly_regularizations
+                used = await self._regs.count_approved_in_month(reg.employee_id, reg.day[:7])
+                if used >= limit:
+                    raise ValidationError("No regularization credits left this month.")
             reg.status = RegularizationStatus.APPROVED
         else:
             reg.status = RegularizationStatus.REJECTED
@@ -164,6 +189,39 @@ class RegularizationService:
             actor_id=caller.employee_id,
         )
 
+    async def _check_times_belong_to_day(self, payload: RegularizationCreate) -> None:
+        """Both stated times must fall on the day being corrected, and be past.
+
+        Without this, a correction could quietly write hours onto a different
+        date, or claim a shift that has not happened yet.
+        """
+        tz = ZoneInfo((await self._policy.spec()).timezone)
+        now = datetime.now(UTC)
+        for label, when in (
+            ("clock-in", payload.requested_clock_in_at),
+            ("clock-out", payload.requested_clock_out_at),
+        ):
+            if when is None:
+                continue
+            if _as_utc(when) > now:
+                raise ValidationError(f"The {label} time is in the future.")
+            if _as_utc(when).astimezone(tz).date().isoformat() != payload.day:
+                raise ValidationError(f"The {label} time is not on {payload.day}.")
+
+    async def _apply_correction(self, reg: Regularization) -> None:
+        """Write an approved correction onto that day's work session."""
+        if reg.requested_clock_out_at is None:  # pragma: no cover - guarded by caller
+            return
+        tz = ZoneInfo((await self._policy.spec()).timezone)
+        midnight = datetime.fromisoformat(reg.day).replace(tzinfo=tz)
+        await self._sessions.apply_correction(
+            employee_id=reg.employee_id,
+            day_start=midnight.astimezone(UTC),
+            day_end=(midnight + timedelta(days=1)).astimezone(UTC),
+            clock_in_at=_as_utc_or_none(reg.requested_clock_in_at),
+            clock_out_at=_as_utc(reg.requested_clock_out_at),
+        )
+
 
 def _may_decide(
     caller: CurrentUser, reg: Regularization, requester_manager_id: uuid.UUID | None
@@ -188,3 +246,12 @@ def _may_decide(
     if caller.role is Role.HR:
         return True
     return requester_manager_id is not None and requester_manager_id == caller.employee_id
+
+
+def _as_utc(when: datetime) -> datetime:
+    """A naive instant from the wire is UTC, not local to the server."""
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def _as_utc_or_none(when: datetime | None) -> datetime | None:
+    return None if when is None else _as_utc(when)

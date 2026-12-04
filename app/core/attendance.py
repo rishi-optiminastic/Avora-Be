@@ -45,9 +45,20 @@ class PolicySpec:
     def regularizable_cutoff(self) -> int:
         return self.on_time_cutoff + self.regularization_window_minutes
 
+    # The date the hours bar became strict: from here the grace band stops
+    # applying and a full day means the bare `full_day_min_minutes`. Before it,
+    # `full_day_grace_minutes` still counts.
+    #
+    # Tightening a rule must never reach back. Those days were worked under the
+    # grace, shown to people as full days and paid as full days; recomputing
+    # them now would silently restate attendance and pay that are settled. Same
+    # reasoning, and the same shape, as payroll's `POLICY_EFFECTIVE_DATE`.
+    # None ⇒ the grace applies to every day, which is the old behaviour.
+    strict_hours_from: date | None = None
+
     @property
     def full_day_hours_cutoff(self) -> int:
-        """Worked-minute bar for a full day, after the grace band.
+        """Worked-minute bar for a full day under the grace band.
 
         Mirrors the arrival `buffer_minutes`: the hours dimension had no
         tolerance, so working one minute short of `full_day_min_minutes` fell
@@ -55,6 +66,12 @@ class PolicySpec:
         arrival already gets. Floored at 0 so a large grace can't invert it.
         """
         return max(0, self.full_day_min_minutes - self.full_day_grace_minutes)
+
+    def full_day_cutoff_on(self, day: date) -> int:
+        """The worked-minute bar for a full day as it stood on `day`."""
+        if self.strict_hours_from is not None and day >= self.strict_hours_from:
+            return self.full_day_min_minutes
+        return self.full_day_hours_cutoff
 
 
 # Day outcomes an employee may ask to have corrected. A clean full day (or one
@@ -104,6 +121,12 @@ def local_minute(when: datetime, tz: str) -> int:
     return local.hour * 60 + local.minute
 
 
+def _local_date(when: datetime, tz: str) -> date:
+    """The local office date a UTC instant falls on."""
+    aware = when if when.tzinfo else when.replace(tzinfo=UTC)
+    return aware.astimezone(ZoneInfo(tz)).date()
+
+
 def classify_day(
     *,
     login_at: datetime | None,
@@ -137,10 +160,16 @@ def classify_day(
 
     arrival = local_minute(login_at, policy.timezone)
     on_time = arrival <= policy.on_time_cutoff
+    # Which day's rules to judge by: the local office date this punch belongs to,
+    # NOT today. A day is always classified under the policy that was in force
+    # when it was worked (see `strict_hours_from`).
+    local_day = _local_date(login_at, policy.timezone)
     # A late arrival owes a full 8 hours from when they actually got in; an
     # on-time one owes the normal day. Late people used to owe LESS in practice,
     # because the normal bar assumed a 9 AM start.
-    required_minutes = policy.late_full_day_minutes if not on_time else policy.full_day_hours_cutoff
+    required_minutes = (
+        policy.late_full_day_minutes if not on_time else policy.full_day_cutoff_on(local_day)
+    )
     hours_ok = worked_minutes >= required_minutes
     # Worked hours only judge someone once the day is over (see docstring).
     too_few_hours = day_complete and worked_minutes < policy.half_day_min_minutes

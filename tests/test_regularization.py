@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.notification import Notification, NotificationKind
+from app.models.work_session import WorkSession
 from tests.conftest import _Seed, auth_headers
 
 
@@ -360,3 +361,99 @@ async def test_a_viewer_never_picks_up_reports_from_the_org_chart(
         headers=auth_headers(settings, viewer),
     )
     assert resp.status_code in (403, 404)
+
+
+# --- forgotten punch-out: a correction, not a credit ---------------------------
+
+
+async def _correction(client: AsyncClient, settings: Settings, actor, day: str, *, out: str):
+    return await client.post(
+        "/api/v1/attendance/regularizations",
+        json={
+            "day": day,
+            "reason": "forgot to clock out",
+            "requested_clock_in_at": f"{day}T03:30:00Z",  # 09:00 IST
+            "requested_clock_out_at": out,
+        },
+        headers=auth_headers(settings, actor),
+    )
+
+
+async def test_forgotten_checkout_is_corrected_and_costs_no_credit(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    """Approving a stated clock-out writes it onto the day's session and leaves
+    the monthly credits alone.
+
+    The credit pool exists for "count this bad day as good". A forgotten punch
+    is an admin slip: charging it would burn an allowance meant for genuine
+    lateness, and would still leave the recorded hours wrong for every report
+    and payroll run downstream.
+    """
+    day = "2026-06-03"
+    req = await _correction(client, settings, seed.report, day, out=f"{day}T13:30:00Z")
+    assert req.status_code == 201, req.text
+    rid = req.json()["id"]
+    assert req.json()["requested_clock_out_at"] is not None
+
+    ok = await client.post(
+        f"/api/v1/attendance/regularizations/{rid}/review",
+        json={"approve": True},
+        headers=auth_headers(settings, seed.manager),
+    )
+    assert ok.status_code == 200, ok.text
+
+    session = (
+        (await db.execute(select(WorkSession).where(WorkSession.employee_id == seed.report.id)))
+        .scalars()
+        .first()
+    )
+    assert session is not None, "approval should have written the day's session"
+    assert session.clock_out_source == "regularized"
+    worked = (session.clock_out_at - session.clock_in_at).total_seconds() / 60
+    assert worked == 600  # 09:00 -> 19:00 IST
+
+    # No credit spent: a second correction in the same month still goes through
+    # even though the policy's allowance is small.
+    again = await _correction(
+        client, settings, seed.report, "2026-06-04", out="2026-06-04T13:30:00Z"
+    )
+    rid2 = again.json()["id"]
+    ok2 = await client.post(
+        f"/api/v1/attendance/regularizations/{rid2}/review",
+        json={"approve": True},
+        headers=auth_headers(settings, seed.manager),
+    )
+    assert ok2.status_code == 200, ok2.text
+
+
+async def test_a_correction_cannot_claim_another_day_or_the_future(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    """The stated times must belong to the day being fixed, and be in the past -
+    otherwise a correction could write hours onto a date nobody is looking at,
+    or bank a shift that has not happened."""
+    wrong_day = await _correction(
+        client, settings, seed.report, "2026-06-05", out="2026-06-09T13:30:00Z"
+    )
+    assert wrong_day.status_code == 422, wrong_day.text
+
+    future = await _correction(
+        client, settings, seed.report, "2099-06-05", out="2099-06-05T13:30:00Z"
+    )
+    assert future.status_code == 422, future.text
+
+
+async def test_clock_out_before_clock_in_is_rejected(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    resp = await client.post(
+        "/api/v1/attendance/regularizations",
+        json={
+            "day": "2026-06-06",
+            "requested_clock_in_at": "2026-06-06T13:30:00Z",
+            "requested_clock_out_at": "2026-06-06T03:30:00Z",
+        },
+        headers=auth_headers(settings, seed.report),
+    )
+    assert resp.status_code == 422

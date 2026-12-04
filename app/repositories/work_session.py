@@ -175,6 +175,55 @@ class WorkSessionRepository:
         await self._session.flush()
         return existing, False
 
+    async def apply_correction(
+        self,
+        *,
+        employee_id: uuid.UUID,
+        day_start: datetime,
+        day_end: datetime,
+        clock_in_at: datetime | None,
+        clock_out_at: datetime,
+    ) -> WorkSession:
+        """Write an APPROVED time correction onto that day's session.
+
+        The day's earliest session is the one corrected, whatever opened it -
+        a dashboard clock-in, a biometric punch, or an auto-checkout sweep that
+        had to guess an end time. With no session at all (someone who never
+        punched) one is created, so "I was here, I just never clocked in" is
+        fixable too and not only a forgotten clock-OUT.
+
+        `clock_out_source` is stamped `regularized` so the row says plainly that
+        a human asserted this time and a manager approved it, rather than it
+        being mistaken later for a real punch or a sweep's guess.
+        """
+        existing = await self._session.scalar(
+            select(WorkSession)
+            .where(
+                WorkSession.employee_id == employee_id,
+                WorkSession.clock_in_at >= day_start,
+                WorkSession.clock_in_at < day_end,
+            )
+            .order_by(WorkSession.clock_in_at.asc())
+            .limit(1)
+        )
+        if existing is None:
+            ws = WorkSession(
+                employee_id=employee_id,
+                clock_in_at=clock_in_at or day_start,
+                clock_out_at=clock_out_at,
+                source="regularized",
+                clock_out_source="regularized",
+            )
+            self._session.add(ws)
+            await self._session.flush()
+            return ws
+        if clock_in_at is not None:
+            existing.clock_in_at = clock_in_at
+        existing.clock_out_at = clock_out_at
+        existing.clock_out_source = "regularized"
+        await self._session.flush()
+        return existing
+
     async def list_open_before(self, cutoff: datetime) -> list[WorkSession]:
         """Every still-open session (no clock-out) that began on/before `cutoff`.
         The auto-checkout worker uses this to close forgotten sessions."""

@@ -17,10 +17,12 @@ from app.models.compensation import AccountType, Compensation, PayPeriod
 from app.schemas.compensation import CompensationWrite
 
 # The columns Circle owns (plus the effective date it may fill). The Circle
-# sync may set these and nothing else; HR may not edit them in Avora once the
-# person is in Circle (see CompensationService). Bank details are NOT here:
-# Circle holds the person's personal account, Avora the corporate salary
-# account payroll pays into, and the two are deliberately different.
+# The sync may set these and nothing else. Most are also refused to HR here
+# once the person is Circle-linked, but `pf_enabled` is NOT: Circle has nowhere
+# to set it, so it stays editable in Avora and the sync overwrites it only if
+# Circle ever sends a real value (see CompensationService.set). Bank details are
+# NOT here: Circle holds the person's personal account, Avora the corporate
+# salary account payroll pays into, and the two are deliberately different.
 CIRCLE_OWNED_FIELDS = frozenset(
     {
         "amount_minor",

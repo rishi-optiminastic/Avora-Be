@@ -1321,10 +1321,25 @@ async def test_pf_can_be_turned_off_for_one_employee_without_touching_anyone_els
         r[header.index("Employee Name")]: r for r in sheet.iter_rows(min_row=3, values_only=True)
     }
     epf = header.index("EPF Contribution")
-    epf_er = header.index("EPF Contribution Employer")
     assert rows[seed.report.full_name][epf] == pytest.approx(0.0)
-    assert rows[seed.report.full_name][epf_er] == pytest.approx(0.0)
     assert rows[seed.manager.full_name][epf] > 0
+
+    # And no employer side either. EPS, EDLI and the admin charge are all shares
+    # of Basic, so they do not fall out of a zero employee PF on their own: the
+    # register read `deduct_pf` off the ORG config, which is always on, and
+    # billed all three against every no-PF contract (₹2,075 a month on a
+    # ₹1,50,000 Basic). Employer EPF alone was already zero, which hid it.
+    employer_columns = (
+        "EPF Contribution Employer",
+        "EPS Contribution Employer",
+        "Employer EDLI Contribution Employer",
+        "Employer EPF Admin Charges Employer",
+        "Total Employer Contributions",
+    )
+    for column in employer_columns:
+        assert rows[seed.report.full_name][header.index(column)] == pytest.approx(0.0), column
+    # Everyone else still carries the full employer side.
+    assert rows[seed.manager.full_name][header.index("Total Employer Contributions")] > 0
 
 
 async def test_pf_defaults_to_on_when_the_field_is_omitted(

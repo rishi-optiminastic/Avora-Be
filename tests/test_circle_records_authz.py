@@ -185,6 +185,31 @@ async def test_pay_change_is_refused_for_a_linked_person(
     assert body["circle_url"].endswith("/employees/EMP-1001")
 
 
+async def test_pf_can_be_switched_off_for_a_linked_person(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    """PF is the one pay field Avora keeps. Circle reads it off a `ctcBreakdown`
+    that no Circle record carries, so its reply never sets it and the sync never
+    writes it; refusing the edit here as well left it frozen at whatever it was
+    when the person was linked, with no screen in either system able to change
+    it. Someone on a no-PF contract was stuck paying it."""
+    await _link(db, settings, seed.report)
+    resp = await client.put(
+        _url(seed.report, "compensation"),
+        json={**_PAY, "pf_enabled": False},
+        headers=auth_headers(settings, seed.admin),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["pf_enabled"] is False
+    # Still Circle's for everything else.
+    refused = await client.put(
+        _url(seed.report, "compensation"),
+        json={**_PAY, "pf_enabled": False, "currency": "USD"},
+        headers=auth_headers(settings, seed.admin),
+    )
+    assert refused.status_code == 409 and "Edit this in Circle" in refused.text
+
+
 @pytest.mark.parametrize("who", ["admin", "report"])
 async def test_bank_change_is_allowed_for_a_linked_person(
     client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession, who: str

@@ -24,6 +24,7 @@ from app.core.config import Settings
 from app.core.exceptions import AuthorizationError, NotFoundError, ValidationError
 from app.core.payroll import (
     CalcConfig,
+    EmployerContributions,
     SalaryBreakdown,
     compute_breakdown,
     days_in_month,
@@ -225,6 +226,12 @@ def _export_filename(month: str, lines: Sequence[PayrollLineRead], *, selected: 
         slug = re.sub(r"[^a-z0-9]+", "-", lines[0].name.lower()).strip("-")
         return f"payroll-{month}-{slug or 'employee'}.xlsx"
     return f"payroll-{month}-{len(lines)}-employees.xlsx"
+
+
+# Nobody's employer owes EPS, EDLI or admin charges on a contract with no PF.
+_NO_EMPLOYER_PF = EmployerContributions(
+    epf_employer_minor=0, eps_minor=0, edli_minor=0, admin_minor=0, total_minor=0
+)
 
 
 def _apply_adjustments(
@@ -489,8 +496,18 @@ class PayrollService:
         Pay entirely). Two implementations of one calculation can only drift, so
         there is now one: `_line_for`. This function formats it.
         """
+        # `cfg` arrives as the org default, but PF is per-person: narrow it before
+        # reading `deduct_pf`. With PF off - an intern, or switched off on the
+        # contract - there is no employer side either, so EPS, EDLI and the admin
+        # charge all fall away. Reporting them anyway overstated what those
+        # contracts cost (on a ₹1,50,000 Basic, by ₹2,075 a month).
+        person_cfg = self._config_for(cfg, comp, emp) if emp is not None else cfg
         emp_pf = line.prorated.employee_pf_minor
-        er = employer_contributions(line.prorated.basic_minor, emp_pf)
+        er = (
+            employer_contributions(line.prorated.basic_minor, emp_pf)
+            if person_cfg.deduct_pf
+            else _NO_EMPLOYER_PF
+        )
 
         def rupees(minor: int) -> int:
             return round(minor / 100)

@@ -706,8 +706,9 @@ def get_regularization_service(
     policy: Annotated[AttendancePolicyService, Depends(get_attendance_policy_service)],
     audit: Annotated[AuditRepository, Depends(get_audit_repo)],
     notifications: Annotated[NotificationService, Depends(get_notification_service)],
+    sessions: Annotated[WorkSessionRepository, Depends(get_work_session_repo)],
 ) -> RegularizationService:
-    return RegularizationService(regularizations, employees, policy, audit, notifications)
+    return RegularizationService(regularizations, employees, policy, audit, notifications, sessions)
 
 
 def get_worker_heartbeat_repo(

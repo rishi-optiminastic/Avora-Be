@@ -9,8 +9,9 @@ the rules they're held to).
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
-from sqlalchemy import Boolean, ForeignKey, String
+from sqlalchemy import Boolean, Date, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -41,6 +42,13 @@ class AttendancePolicy(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     working_days_per_week: Mapped[int] = mapped_column(default=5)
     # Office timezone for interpreting the times above (IANA name).
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata")
+    # The date the full-day hours bar became strict. From this date on,
+    # `full_day_grace_minutes` no longer applies and a full day means the bare
+    # `full_day_min_minutes`; days before it keep the grace they were worked
+    # under, so tightening the rule never restates settled attendance or pay.
+    # NULL ⇒ the grace applies to every day.
+    strict_hours_from: Mapped[date | None] = mapped_column(Date, default=None)
+
     # When set, a dashboard clock-in must be inside an active office geofence
     # (unless the employee is exempt). Enforced server-side in WorkSessionService.
     require_location_for_clock_in: Mapped[bool] = mapped_column(Boolean, default=False)

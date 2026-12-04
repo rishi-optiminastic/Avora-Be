@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from httpx import AsyncClient
 
@@ -233,3 +233,52 @@ def test_a_clean_full_day_has_nothing_to_contest() -> None:
 def test_an_already_regularized_day_is_not_offered_again() -> None:
     v = classify_day(login_at=None, worked_minutes=0, regularized=True, policy=_POLICY)
     assert v.regularizable is False
+
+
+# --- the hours bar only tightens from its effective date ------------------------
+
+
+def test_strict_hours_does_not_reach_back_before_its_date() -> None:
+    """Dropping the grace must not restate days already worked under it.
+
+    `_at` is 1 June 2026. With the switch-over set after that day, 465 worked
+    minutes is still the full day it was recorded as; with it set on or before,
+    the same shift is judged against the bare 480 and falls to half. Same
+    policy object, same punch - only which day is being judged differs.
+
+    Without this, flipping `full_day_grace_minutes` to 0 reclassified history in
+    one go: 178 of November's 582 days moved full -> half, each worth half a
+    present day in payroll.
+    """
+    worked_465 = {"login_at": _at(9, 5), "worked_minutes": 465, "regularized": False}
+
+    later = replace(_POLICY, strict_hours_from=date(2026, 7, 1))
+    assert classify_day(**worked_465, policy=later).status is AttendanceStatus.FULL_DAY
+
+    on_the_day = replace(_POLICY, strict_hours_from=date(2026, 6, 1))
+    assert classify_day(**worked_465, policy=on_the_day).status is AttendanceStatus.HALF_DAY
+
+    earlier = replace(_POLICY, strict_hours_from=date(2026, 1, 1))
+    assert classify_day(**worked_465, policy=earlier).status is AttendanceStatus.HALF_DAY
+
+
+def test_strict_hours_still_wants_the_full_eight() -> None:
+    """From the effective date a full day means the whole 480, not 480 minus grace."""
+    strict = replace(_POLICY, strict_hours_from=date(2026, 1, 1))
+    for minutes, expected in (
+        (479, AttendanceStatus.HALF_DAY),
+        (480, AttendanceStatus.FULL_DAY),
+        (520, AttendanceStatus.FULL_DAY),
+    ):
+        v = classify_day(
+            login_at=_at(9, 5), worked_minutes=minutes, regularized=False, policy=strict
+        )
+        assert v.status is expected, minutes
+
+
+def test_unset_strict_date_keeps_the_grace() -> None:
+    """The column is nullable and defaults to None: existing orgs change nothing
+    until someone sets a date."""
+    assert _POLICY.strict_hours_from is None
+    v = classify_day(login_at=_at(9, 5), worked_minutes=465, regularized=False, policy=_POLICY)
+    assert v.status is AttendanceStatus.FULL_DAY
