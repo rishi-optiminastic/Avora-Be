@@ -47,6 +47,12 @@ MISSING=(
   "celebrations:worker.celebrations_scheduler"
   "forms:worker.forms_scheduler"
   "task-escalation:worker.task_escalation_scheduler"
+  # These two were started by hand and so were never refreshed by this script,
+  # which meant that after every deploy they alone kept running the PREVIOUS
+  # image - on 9 Dec 2026 they were the only two left behind. Listing them here
+  # is what makes "run this after a deploy" actually mean every worker.
+  "meetings:worker.meeting_scheduler"
+  "task-recurrence:worker.task_recurrence_scheduler"
 )
 
 # The Avora database, by the hostname the API connects to. Matching on this
@@ -76,7 +82,7 @@ echo "    api=$API"
 echo "    image=$IMAGE"
 
 echo "==> Confirming the target database before touching it"
-docker exec "$API" python -c "
+docker exec "$API" /app/.venv/bin/python -c "
 import asyncio, os
 from sqlalchemy import text
 from app.db.session import SessionFactory
@@ -99,11 +105,21 @@ if [ -f "$FIXED_MIGRATION" ]; then
     "${API}:/app/migrations/versions/626c7efe6527_room_messages_and_event_rsvps.py"
 fi
 
-echo "==> Applying pending migrations in the CURRENT container"
-docker exec "$API" alembic upgrade head
+# `alembic upgrade head` builds ONE schema - whichever the default search_path
+# points at, which is `public`. Avora is schema-per-workspace, and every
+# workspace keeps its own `alembic_version`, so that command leaves ws_* behind
+# while the new code already expects the new columns. On 4 Dec 2026 a deploy did
+# exactly that and Alt Opti's attendance endpoint started erroring while
+# Optiminastic was fine. `tenancy.py migrate` walks every workspace; it is the
+# only correct command here.
+echo "==> Applying pending migrations to EVERY workspace, in the CURRENT container"
+docker exec "$API" sh -lc 'cd /app && .venv/bin/python scripts/tenancy.py migrate'
+
+echo "==> Revisions after migrating"
+docker exec "$API" sh -lc 'cd /app && .venv/bin/python scripts/tenancy.py list'
 
 echo "==> Confirming the room tables landed"
-docker exec "$API" python -c "
+docker exec "$API" /app/.venv/bin/python -c "
 import asyncio
 from sqlalchemy import text
 from app.db.session import SessionFactory

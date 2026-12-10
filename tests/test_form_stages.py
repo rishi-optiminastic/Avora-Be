@@ -455,3 +455,61 @@ def test_a_section_travels_with_the_half_it_introduces() -> None:
     mine = fields_for_stage([heading, question, theirs], FormStage.EMPLOYEE)
 
     assert mine == [heading, question]
+
+
+# --------------------------------------------------------------------------- #
+# Building one through the API
+# --------------------------------------------------------------------------- #
+def _two_stage_body(**overrides: object) -> dict[str, object]:
+    body: dict[str, object] = {
+        "title": "Probation review",
+        "rating_labels": _LABELS,
+        "visibility": "everyone",
+        "fields": [
+            {"type": "paragraph", "label": "How has it gone?", "stage": "employee"},
+            {"type": "paragraph", "label": "What do you need?", "stage": "employee"},
+            {"type": "paragraph", "label": "Would you confirm them?", "stage": "manager"},
+        ],
+    }
+    body.update(overrides)
+    return body
+
+
+def _stages(form: dict) -> list[str | None]:
+    return [field["stage"] for field in form["fields"]]
+
+
+async def test_a_two_stage_form_can_be_built_through_the_api(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    """Every stage column has to survive the round trip through the service.
+
+    `FormFieldWrite` accepted `stage` from the first day two-stage forms
+    existed, and the service dropped it: a form built in the UI came back
+    single-stage, so the employee was shown their manager's questions and the
+    form finished instead of handing over. Nothing caught it because every
+    other stage test writes `FormField` rows straight to the database.
+    """
+    admin = auth_headers(settings, seed.admin)
+
+    created = await client.post("/api/v1/forms", json=_two_stage_body(), headers=admin)
+    assert created.status_code == 201, created.text
+    form = created.json()
+    assert _stages(form) == ["employee", "employee", "manager"]
+
+    # An edit keeps them too, and can move a question to the other half.
+    moved = _two_stage_body()
+    fields = moved["fields"]
+    assert isinstance(fields, list)
+    fields[1]["stage"] = "manager"
+    edited = await client.put(f"/api/v1/forms/{form['id']}", json=moved, headers=admin)
+    assert edited.status_code == 200, edited.text
+    assert _stages(edited.json()) == ["employee", "manager", "manager"]
+
+    # And a new version of the published form is still two-stage - the halves
+    # must not collapse the moment somebody revises the wording.
+    published = await client.post(f"/api/v1/forms/{form['id']}/publish", headers=admin)
+    assert published.status_code == 200, published.text
+    draft = await client.post(f"/api/v1/forms/{form['id']}/versions", headers=admin)
+    assert draft.status_code == 201, draft.text
+    assert _stages(draft.json()) == ["employee", "manager", "manager"]

@@ -296,7 +296,20 @@ _COPIED = (
     "visible_departments",
     "visible_employee_ids",
 )
-_FIELD_KEYS = ("type", "label", "help_text", "required", "options", "with_comment", "weight")
+# Every column of a question that a new version must carry over. `stage` was
+# missing here, so taking a new version of a two-stage form produced one whose
+# questions all had stage NULL - the halves silently collapsed into a single
+# form nobody could hand over.
+_FIELD_KEYS = (
+    "type",
+    "label",
+    "help_text",
+    "required",
+    "options",
+    "with_comment",
+    "weight",
+    "stage",
+)
 
 
 def _require_draft(form: Form) -> None:
@@ -334,6 +347,10 @@ def _field_values(payload: FormWrite) -> list[dict[str, object]]:
             "options": f.options,
             "with_comment": f.with_comment,
             "weight": f.weight,
+            # `FormFieldWrite` has always accepted this and this function has
+            # always dropped it, so no form built through the API could be
+            # two-stage: the stages existed only on rows written directly.
+            "stage": f.stage,
         }
         for f in payload.fields
     ]
