@@ -130,6 +130,21 @@ services:
     <<: *app-image
     command: ["python", "-m", "worker.task_recurrence_scheduler"]
 
+  # The agent service. Not a clock like the others: it polls `agent_runs` for
+  # work somebody just asked for, so its tick is seconds rather than an hour
+  # and a missed one is a person watching a spinner.
+  #
+  # Idle until AGENT_WORKER_ENABLED=true, and while it is off the API drives
+  # runs inline on the request - which is fine for the Avora tools and stops
+  # being fine the moment a browser is involved.
+  #
+  # More than one instance is SAFE (the claim is FOR UPDATE SKIP LOCKED) but
+  # each one multiplies model spend against a shared monthly cap, so start
+  # with one and scale only on measured queue depth.
+  agent:
+    <<: *app-image
+    command: ["python", "-m", "worker.agent_worker"]
+
   # Founder Meetings: retries bookings Google refused, reminds people a meeting
   # is about to start, and closes meetings whose time has passed. A refused
   # booking is the one state nothing else recovers - no invitation exists to

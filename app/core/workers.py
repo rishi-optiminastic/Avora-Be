@@ -75,6 +75,16 @@ EXPECTED_WORKERS: tuple[WorkerSpec, ...] = (
         "Daily, weekly and monthly tasks stop regenerating.",
     ),
     WorkerSpec(
+        "agent",
+        "Agent runs",
+        "worker.agent_worker",
+        # Minutes before it reads as down. Tighter than the schedulers: they
+        # tick hourly and a late one is a late email, while a queued agent run
+        # is a person watching a spinner.
+        10,
+        "Agent runs sit queued and nothing the agent was asked to do happens.",
+    ),
+    WorkerSpec(
         "circle-documents",
         "Circle documents",
         "worker.circle_documents_scheduler",

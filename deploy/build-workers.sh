@@ -65,6 +65,10 @@ SCHEDULERS=(
   # here is half the fix; it still needs a Coolify resource pointing at
   # `avora-worker-task-recurrence` to be refreshable like the rest.
   "task-recurrence:worker.task_recurrence_scheduler"
+  # The agent service. Unlike the schedulers this one is not a clock: it
+  # polls `agent_runs` for work a person just asked for, so its tick is
+  # seconds and a missed one is somebody watching a spinner.
+  "agent:worker.agent_worker"
 )
 
 BASE_IMAGE="avora-worker-base:build"

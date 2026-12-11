@@ -13,6 +13,8 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.exceptions import AuthorizationError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.models.employee import Role
@@ -742,3 +744,39 @@ class TaskService:
                 entity_id=task.id,
                 actor_id=author_id,
             )
+
+
+def build_task_service(session: AsyncSession) -> TaskService:
+    """A TaskService wired from a bare session.
+
+    For callers with no FastAPI request behind them - the MCP server and the
+    agent worker. The API builds the same object through `deps`; this exists
+    so a third caller does not become a third copy of a ten-argument
+    constructor that quietly drifts.
+    """
+    from app.core.config import get_settings
+    from app.repositories.assignment_grant import AssignmentGrantRepository
+    from app.repositories.audit import AuditRepository
+    from app.repositories.employee import EmployeeRepository
+    from app.repositories.notification import NotificationRepository
+    from app.repositories.target import TargetRepository
+    from app.repositories.task import TaskRepository
+    from app.repositories.task_comment import TaskCommentRepository
+    from app.repositories.work_entity import WorkEntityRepository
+    from app.services.email_service import EmailService
+    from app.services.llm_service import LlmService
+    from app.services.notification_service import NotificationService
+
+    settings = get_settings()
+    return TaskService(
+        TaskRepository(session),
+        EmployeeRepository(session),
+        AssignmentGrantRepository(session),
+        WorkEntityRepository(session),
+        TargetRepository(session),
+        TaskCommentRepository(session),
+        AuditRepository(session),
+        NotificationService(NotificationRepository(session)),
+        EmailService(settings),
+        LlmService(settings),
+    )

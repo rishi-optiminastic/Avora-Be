@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from app.api.v1.routes import (
     access,
     activity,
+    agent,
     announcements,
     assessments,
     attendance,
@@ -66,6 +67,7 @@ from app.api.v1.routes import (
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(agent.router)
 api_router.include_router(employees.router)
 api_router.include_router(activity.router)
 api_router.include_router(hr.router)

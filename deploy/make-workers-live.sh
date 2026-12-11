@@ -53,6 +53,8 @@ MISSING=(
   # is what makes "run this after a deploy" actually mean every worker.
   "meetings:worker.meeting_scheduler"
   "task-recurrence:worker.task_recurrence_scheduler"
+  # The agent service: polls `agent_runs` for work somebody just asked for.
+  "agent:worker.agent_worker"
 )
 
 # The Avora database, by the hostname the API connects to. Matching on this

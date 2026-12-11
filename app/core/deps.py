@@ -37,6 +37,11 @@ from app.db.session import get_session
 from app.models.employee import Role
 from app.repositories.access import AccessRepository
 from app.repositories.activity import ActivityRepository
+from app.repositories.agent_device import AgentDeviceRepository
+from app.repositories.agent_memory import AgentMemoryRepository
+from app.repositories.agent_routine import AgentRoutineRepository
+from app.repositories.agent_run import AgentRunRepository
+from app.repositories.agent_thread import AgentThreadRepository
 from app.repositories.announcement import AnnouncementRepository
 from app.repositories.assessment import AssessmentRepository
 from app.repositories.assignment_grant import AssignmentGrantRepository
@@ -114,7 +119,20 @@ from app.services.access_request_service import AccessRequestService
 from app.services.access_service import AccessService
 from app.services.access_spend_service import AccessSpendService
 from app.services.activity_service import ActivityService
+from app.services.agent_browser import AgentBrowser
+from app.services.agent_chat_service import AgentChatService
+from app.services.agent_device_service import AgentDeviceService
+from app.services.agent_gateway import registry as browser_registry
+from app.services.agent_integrations import AgentIntegrationService, provider_from
+from app.services.agent_loop_service import AgentLoopService
+from app.services.agent_memory_service import AgentMemoryService
+from app.services.agent_model import OpenRouterClient
 from app.services.agent_nudge_service import AgentNudgeService
+from app.services.agent_people_reads import build_people_reads
+from app.services.agent_routine_service import AgentRoutineService
+from app.services.agent_run_service import AgentRunService
+from app.services.agent_thread_service import AgentThreadService
+from app.services.agent_tool_runtime import AgentToolRuntime
 from app.services.announcement_service import AnnouncementService
 from app.services.assessment_service import AssessmentService
 from app.services.attendance_override_service import AttendanceOverrideService
@@ -654,6 +672,135 @@ EodSettingsServiceDep = Annotated[EodSettingsService, Depends(get_eod_settings_s
 
 def get_llm_service(settings: SettingsDep) -> LlmService:
     return LlmService(settings)
+
+
+def get_agent_thread_repo(db: DbDep) -> AgentThreadRepository:
+    return AgentThreadRepository(db)
+
+
+def get_agent_chat_service(
+    employees: Annotated[EmployeeRepository, Depends(get_employee_repo)],
+    threads: Annotated[AgentThreadRepository, Depends(get_agent_thread_repo)],
+    tasks: Annotated[TaskService, Depends(get_task_service)],
+    settings: SettingsDep,
+    db: DbDep,
+) -> AgentChatService:
+    return AgentChatService(
+        employees, threads, settings, tasks=tasks, people=build_people_reads(db)
+    )
+
+
+AgentChatServiceDep = Annotated[AgentChatService, Depends(get_agent_chat_service)]
+
+
+def get_agent_thread_service(
+    threads: Annotated[AgentThreadRepository, Depends(get_agent_thread_repo)],
+) -> AgentThreadService:
+    return AgentThreadService(threads)
+
+
+AgentThreadServiceDep = Annotated[AgentThreadService, Depends(get_agent_thread_service)]
+
+
+def get_agent_routine_repo(db: DbDep) -> AgentRoutineRepository:
+    return AgentRoutineRepository(db)
+
+
+def get_agent_memory_repo(db: DbDep) -> AgentMemoryRepository:
+    return AgentMemoryRepository(db)
+
+
+def get_agent_run_repo(db: DbDep) -> AgentRunRepository:
+    return AgentRunRepository(db)
+
+
+def get_agent_run_service(
+    caller: CurrentUserDep,
+    runs: Annotated[AgentRunRepository, Depends(get_agent_run_repo)],
+    employees: Annotated[EmployeeRepository, Depends(get_employee_repo)],
+    tasks: Annotated[TaskService, Depends(get_task_service)],
+    memories: Annotated[AgentMemoryRepository, Depends(get_agent_memory_repo)],
+    routines: Annotated[AgentRoutineRepository, Depends(get_agent_routine_repo)],
+    settings: SettingsDep,
+    db: DbDep,
+) -> AgentRunService:
+    """The agent run API, wired for ONE caller.
+
+    The tool runtime is built with the caller's own `CurrentUser`, so every
+    read and write the agent makes carries the employee's scope rather than
+    a service account's. That is what makes "the agent never sees more than
+    the employee could" true at the bottom of the stack and not only at the
+    top (CLAUDE.md 5.3).
+    """
+    # The employee's own browser, if one is connected to THIS process. None
+    # is the ordinary case and not an error: a run without a browser simply
+    # has no page tools, and the policy engine denies every page action -
+    # correct, since there is no page.
+    connection = browser_registry.for_employee(caller.employee_id)
+    browser = (
+        AgentBrowser(connection, allowed_domains=frozenset()) if connection is not None else None
+    )
+    runtime = AgentToolRuntime(
+        caller,
+        tasks,
+        employees,
+        memories=memories,
+        browser=browser,
+        integrations=provider_from(settings.composio_api_key),
+        people=build_people_reads(db),
+    )
+    loop = AgentLoopService(runs, runtime, OpenRouterClient(settings), settings)
+    return AgentRunService(runs, employees, runtime, loop, memories, routines, tasks, settings)
+
+
+AgentRunServiceDep = Annotated[AgentRunService, Depends(get_agent_run_service)]
+
+
+def get_agent_integration_service(settings: SettingsDep) -> AgentIntegrationService:
+    return AgentIntegrationService(
+        provider_from(settings.composio_api_key), settings.agent_integrations_return_url
+    )
+
+
+AgentIntegrationServiceDep = Annotated[
+    AgentIntegrationService, Depends(get_agent_integration_service)
+]
+
+
+def get_agent_memory_service(
+    memories: Annotated[AgentMemoryRepository, Depends(get_agent_memory_repo)],
+    employees: Annotated[EmployeeRepository, Depends(get_employee_repo)],
+) -> AgentMemoryService:
+    return AgentMemoryService(memories, employees)
+
+
+AgentMemoryServiceDep = Annotated[AgentMemoryService, Depends(get_agent_memory_service)]
+
+
+def get_agent_device_repo(db: DbDep) -> AgentDeviceRepository:
+    return AgentDeviceRepository(db)
+
+
+def get_agent_device_service(
+    devices: Annotated[AgentDeviceRepository, Depends(get_agent_device_repo)],
+    settings: SettingsDep,
+) -> AgentDeviceService:
+    # The registry is per-PROCESS state, not a dependency with a lifetime:
+    # it holds live sockets, and a second one would answer for connections
+    # it does not have.
+    return AgentDeviceService(devices, browser_registry, settings)
+
+
+AgentDeviceServiceDep = Annotated[AgentDeviceService, Depends(get_agent_device_service)]
+
+
+def get_agent_routine_service(
+    routines: Annotated[AgentRoutineRepository, Depends(get_agent_routine_repo)],
+) -> AgentRoutineService:
+    return AgentRoutineService(routines)
+
+
+AgentRoutineServiceDep = Annotated[AgentRoutineService, Depends(get_agent_routine_service)]
 
 
 def get_eod_service(

@@ -147,6 +147,39 @@ class Settings(BaseSettings):
         """The active PII key: the dedicated one, else the Env Sync key."""
         return self.bank_fernet_key.strip() or self.envsync_fernet_key.strip()
 
+    # The unpacked extension, served from Avora so nobody has to be sent to a
+    # file share to install it. Relative to the repo root in development; set
+    # explicitly in a deploy whose image does not include the directory, and
+    # the download simply 404s if it is not there.
+    agent_extension_path: str = "../agent-extension"
+
+    # Agent integrations ---------------------------------------------------------
+    # Composio holds each person's OAuth connections and exposes other
+    # products' actions behind one API. Unset, the agent simply has no
+    # integration tools and the Integrations screen says so.
+    composio_api_key: str = ""
+    # Where Composio sends the browser after somebody connects an account.
+    agent_integrations_return_url: str = "http://localhost:3000/dashboard/agent"
+
+    # Agent worker -------------------------------------------------------------
+    # The plan hands runs from the API to a separate process through
+    # `agent_runs`. While this is off the API drives a run inline on the
+    # request, which is honest for the Avora tools (milliseconds) and stops
+    # being so the moment a browser is involved.
+    agent_worker_enabled: bool = False
+    agent_tick_seconds: float = 10.0
+
+    # Agent run transcripts ---------------------------------------------------
+    # Fernet key(s) for the saved conversation on `agent_runs`. That column is
+    # the employee's own words plus whatever the agent read on their screen -
+    # the most sensitive thing the agent writes - so a database dump must not
+    # be a transcript. Falls back to the Env Sync key, like `bank_fernet_key`.
+    agent_fernet_key: str = ""
+
+    @property
+    def agent_crypto_key(self) -> str:
+        return self.agent_fernet_key.strip() or self.envsync_fernet_key.strip()
+
     # Access (tech asset passwords and API keys) -----------------------------
     # Fernet key(s) encrypting the secrets HR and admins store against a tech
     # asset. Same format and rotation rules as `envsync_fernet_key`; empty falls
@@ -232,6 +265,14 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     eod_model: str = ""  # OpenRouter model id, e.g. "anthropic/claude-sonnet-4.5"
+    # Agent chat (the browser-agent plan's chat panel, phase 0 slice). Only the
+    # conversation: no tools, no browser, no run state. Falls back to `eod_model`
+    # so a workspace that already has OpenRouter configured gets a working chat
+    # without a second env var.
+    agent_chat_model: str = ""
+    # Hard cap per reply, so one runaway answer cannot drain the key.
+    agent_chat_max_tokens: int = 1024
+
     # Admin "API credit" card: below this many USD remaining, the balance reads
     # as low (and admins are notified once when it first drops under).
     llm_credit_low_threshold_usd: float = 5.0
@@ -381,6 +422,15 @@ class Settings(BaseSettings):
     @property
     def task_parse_configured(self) -> bool:
         return bool(self.openrouter_api_key and self.effective_task_parse_model)
+
+    @property
+    def effective_agent_chat_model(self) -> str:
+        """The model the agent chat uses: its own, else whatever EOD is on."""
+        return self.agent_chat_model or self.eod_model
+
+    @property
+    def agent_chat_ready(self) -> bool:
+        return bool(self.openrouter_api_key and self.effective_agent_chat_model)
 
     # CORS -------------------------------------------------------------------
     cors_origins: str = "http://localhost:3000"
