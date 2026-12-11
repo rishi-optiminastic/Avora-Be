@@ -58,6 +58,7 @@ from app.schemas.agent_run import (
     AgentStepRead,
 )
 from app.schemas.auth import CurrentUser
+from app.services.agent_budget import AgentBudget
 from app.services.agent_loop_service import (
     AgentLoopService,
     LoopOutcome,
@@ -163,7 +164,10 @@ class AgentRunService:
         routines: AgentRoutineRepository,
         tasks: TaskService,
         settings: Settings,
+        *,
+        budget: AgentBudget | None = None,
     ) -> None:
+        self._budget = budget
         self._runs = runs
         self._employees = employees
         self._runtime = runtime
@@ -191,6 +195,10 @@ class AgentRunService:
         settings = await self._runs.settings()
         if not settings.enabled:
             raise ConflictError("The agent is switched off for this workspace.")
+        if self._budget is not None:
+            refusal = await self._budget.refusal(caller.employee_id, settings)
+            if refusal:
+                raise ConflictError(refusal)
 
         routine = await self._routine_for(payload.routine_id)
         run = self._runs.add(

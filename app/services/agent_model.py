@@ -24,6 +24,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.core.config import Settings
+from app.services.agent_budget import reported_cost
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,8 @@ class ModelTurn:
     #: Billed separately and far cheaper. The plan's caching lever is only
     #: real if this is measured, so it is carried from the first turn.
     cached_tokens: int = 0
+    #: What the provider billed for this turn, when it reports it.
+    cost_usd: float | None = None
     stop_reason: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -112,6 +115,9 @@ class OpenRouterClient:
             # the cached prefix, and anything variable in front of it would
             # make every turn pay full price (the plan's biggest lever).
             "messages": [{"role": "system", "content": system}, *messages],
+            # Ask for what this call actually cost, so spending is measured
+            # rather than estimated from a price list.
+            "usage": {"include": True},
         }
         if tools:
             payload["tools"] = list(tools)
@@ -165,6 +171,7 @@ def _turn_from(body: Mapping[str, Any]) -> ModelTurn:
         input_tokens=int(usage.get("prompt_tokens") or 0),
         output_tokens=int(usage.get("completion_tokens") or 0),
         cached_tokens=int(details.get("cached_tokens") or 0),
+        cost_usd=reported_cost(usage),
         stop_reason=str(choice.get("finish_reason") or ""),
         raw=dict(message),
     )

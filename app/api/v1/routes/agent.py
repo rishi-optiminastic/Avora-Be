@@ -21,6 +21,7 @@ from fastapi.responses import StreamingResponse
 
 from app.core.config import get_settings
 from app.core.deps import (
+    AgentAdminServiceDep,
     AgentChatServiceDep,
     AgentDeviceServiceDep,
     AgentIntegrationServiceDep,
@@ -36,6 +37,11 @@ from app.core.security import hash_device_token
 from app.db.session import SessionFactory
 from app.models.agent_device import AgentDevice
 from app.repositories.agent_device import AgentDeviceRepository
+from app.schemas.agent_admin import (
+    AgentAdminSettings,
+    AgentUsageOverview,
+    AgentUserLimitWrite,
+)
 from app.schemas.agent_chat import (
     AgentChatRequestWithThread,
     AgentThreadDetail,
@@ -690,3 +696,33 @@ async def disconnect_integration(
         await service.disconnect(caller.employee_id, toolkit)
     except IntegrationError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
+# --------------------------------------------------------------------------- #
+# Spending and limits (admin)
+# --------------------------------------------------------------------------- #
+@router.get("/admin/usage", response_model=AgentUsageOverview)
+async def agent_usage(
+    caller: CurrentUserDep, service: AgentAdminServiceDep, month: str | None = None
+) -> AgentUsageOverview:
+    """One month of assistant spending: totals, per day, and per person."""
+    return await service.overview(caller, month)
+
+
+@router.put("/admin/settings", response_model=AgentAdminSettings)
+async def agent_admin_settings(
+    payload: AgentAdminSettings, caller: CurrentUserDep, service: AgentAdminServiceDep
+) -> AgentAdminSettings:
+    """The workspace switch and default caps."""
+    return await service.update_settings(caller, payload)
+
+
+@router.put("/admin/limits/{employee_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def agent_user_limit(
+    employee_id: uuid.UUID,
+    payload: AgentUserLimitWrite,
+    caller: CurrentUserDep,
+    service: AgentAdminServiceDep,
+) -> None:
+    """Switch one person off, or give them their own monthly cap."""
+    await service.set_limit(caller, employee_id, payload)

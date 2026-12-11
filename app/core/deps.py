@@ -42,6 +42,7 @@ from app.repositories.agent_memory import AgentMemoryRepository
 from app.repositories.agent_routine import AgentRoutineRepository
 from app.repositories.agent_run import AgentRunRepository
 from app.repositories.agent_thread import AgentThreadRepository
+from app.repositories.agent_usage import AgentUsageRepository
 from app.repositories.announcement import AnnouncementRepository
 from app.repositories.assessment import AssessmentRepository
 from app.repositories.assignment_grant import AssignmentGrantRepository
@@ -119,7 +120,9 @@ from app.services.access_request_service import AccessRequestService
 from app.services.access_service import AccessService
 from app.services.access_spend_service import AccessSpendService
 from app.services.activity_service import ActivityService
+from app.services.agent_admin_service import AgentAdminService
 from app.services.agent_browser import AgentBrowser
+from app.services.agent_budget import AgentBudget
 from app.services.agent_chat_service import AgentChatService
 from app.services.agent_device_service import AgentDeviceService
 from app.services.agent_gateway import registry as browser_registry
@@ -686,7 +689,13 @@ def get_agent_chat_service(
     db: DbDep,
 ) -> AgentChatService:
     return AgentChatService(
-        employees, threads, settings, tasks=tasks, people=build_people_reads(db)
+        employees,
+        threads,
+        settings,
+        tasks=tasks,
+        people=build_people_reads(db),
+        usage=AgentUsageRepository(db),
+        runs=AgentRunRepository(db),
     )
 
 
@@ -749,11 +758,26 @@ def get_agent_run_service(
         integrations=provider_from(settings.composio_api_key),
         people=build_people_reads(db),
     )
-    loop = AgentLoopService(runs, runtime, OpenRouterClient(settings), settings)
-    return AgentRunService(runs, employees, runtime, loop, memories, routines, tasks, settings)
+    budget = AgentBudget(AgentUsageRepository(db))
+    loop = AgentLoopService(runs, runtime, OpenRouterClient(settings), settings, budget=budget)
+    return AgentRunService(
+        runs, employees, runtime, loop, memories, routines, tasks, settings, budget=budget
+    )
 
 
 AgentRunServiceDep = Annotated[AgentRunService, Depends(get_agent_run_service)]
+
+
+def get_agent_admin_service(
+    runs: Annotated[AgentRunRepository, Depends(get_agent_run_repo)],
+    employees: Annotated[EmployeeRepository, Depends(get_employee_repo)],
+    audit: Annotated[AuditRepository, Depends(get_audit_repo)],
+    db: DbDep,
+) -> AgentAdminService:
+    return AgentAdminService(runs, AgentUsageRepository(db), employees, audit)
+
+
+AgentAdminServiceDep = Annotated[AgentAdminService, Depends(get_agent_admin_service)]
 
 
 def get_agent_integration_service(settings: SettingsDep) -> AgentIntegrationService:

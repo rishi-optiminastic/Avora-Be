@@ -73,6 +73,7 @@ from app.models.agent_run import (
 )
 from app.repositories.agent_run import AgentRunRepository
 from app.services.agent_browser import BrowserUnavailable
+from app.services.agent_budget import AgentBudget, estimate_cost
 from app.services.agent_model import ModelClient, ModelError, ModelTurn, ToolInvocation
 from app.services.agent_progress import LiveStep, board
 from app.services.agent_tool_runtime import AgentToolRuntime
@@ -136,7 +137,10 @@ class AgentLoopService:
         runtime: AgentToolRuntime,
         model: ModelClient,
         settings: Settings,
+        *,
+        budget: AgentBudget | None = None,
     ) -> None:
+        self._budget = budget
         self._runs = runs
         self._runtime = runtime
         self._model = model
@@ -392,6 +396,12 @@ class AgentLoopService:
             return LoopOutcome(RunStatus.FAILED, reason="Ran out of time.")
         if float(run.cost_usd) >= float(config.max_run_cost_usd):
             return LoopOutcome(RunStatus.FAILED, reason="Hit this run's cost limit.")
+        if self._budget is not None:
+            # Chat and jobs together, against this person's own cap.
+            refusal = await self._budget.refusal(run.employee_id, config)
+            if refusal:
+                return LoopOutcome(RunStatus.FAILED, reason=refusal)
+            return None
         month_start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         spent = await self._runs.spend_this_month(run.employee_id, since=month_start)
         if spent >= float(config.monthly_employee_cost_usd):
@@ -534,7 +544,9 @@ class AgentLoopService:
     def _record_usage(self, run: AgentRun, turn: ModelTurn) -> None:
         run.input_tokens += turn.input_tokens
         run.output_tokens += turn.output_tokens
-        run.cost_usd = float(run.cost_usd) + _price(turn)
+        run.cost_usd = float(run.cost_usd) + (
+            turn.cost_usd if turn.cost_usd is not None else _price(turn)
+        )
 
     # --- small helpers --------------------------------------------------------- #
     @staticmethod
@@ -587,18 +599,8 @@ def _redact(arguments: Mapping[str, Any]) -> str:
 
 #: USD per million tokens for the default model. Approximate and only used
 #: for the in-run budget; the real figure comes from the provider's usage.
-_INPUT_PER_MTOK = 1.0
-_OUTPUT_PER_MTOK = 5.0
-_CACHED_PER_MTOK = 0.1
-
-
 def _price(turn: ModelTurn) -> float:
-    fresh = max(0, turn.input_tokens - turn.cached_tokens)
-    return (
-        fresh * _INPUT_PER_MTOK
-        + turn.cached_tokens * _CACHED_PER_MTOK
-        + turn.output_tokens * _OUTPUT_PER_MTOK
-    ) / 1_000_000
+    return estimate_cost(turn.input_tokens, turn.output_tokens, turn.cached_tokens)
 
 
 def new_run(

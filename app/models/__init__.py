@@ -21,6 +21,7 @@ from app.models.agent_memory import AgentMemory, AgentMemoryProposal, MemoryScop
 from app.models.agent_routine import AgentRoutine, AgentRoutineScript, RoutineStatus, ScriptStatus
 from app.models.agent_run import AgentApproval, AgentRun, AgentSettings, AgentStep, RunStatus
 from app.models.agent_thread import AgentMessage, AgentThread
+from app.models.agent_usage import AgentUsage, AgentUserLimit
 from app.models.announcement import Announcement, AnnouncementLevel
 from app.models.assessment import (
     Assessment,
@@ -179,6 +180,8 @@ __all__ = [
     "AgentSettings",
     "AgentStep",
     "AgentThread",
+    "AgentUsage",
+    "AgentUserLimit",
     "Announcement",
     "AnnouncementLevel",
     "ApprovalDecision",

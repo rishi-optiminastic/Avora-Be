@@ -45,9 +45,11 @@ from app.models.notification import NotificationKind, NotificationLevel
 from app.repositories.agent_memory import AgentMemoryRepository
 from app.repositories.agent_routine import AgentRoutineRepository
 from app.repositories.agent_run import AgentRunRepository
+from app.repositories.agent_usage import AgentUsageRepository
 from app.repositories.employee import EmployeeRepository
 from app.repositories.notification import NotificationRepository
 from app.schemas.auth import CurrentUser
+from app.services.agent_budget import AgentBudget
 from app.services.agent_integrations import provider_from
 from app.services.agent_loop_service import AgentLoopService
 from app.services.agent_model import OpenRouterClient
@@ -108,8 +110,11 @@ def _service(session: AsyncSession, caller: CurrentUser) -> AgentRunService:
         integrations=provider_from(settings.composio_api_key),
         people=build_people_reads(session),
     )
-    loop = AgentLoopService(runs, runtime, OpenRouterClient(settings), settings)
-    return AgentRunService(runs, employees, runtime, loop, memories, routines, tasks, settings)
+    budget = AgentBudget(AgentUsageRepository(session))
+    loop = AgentLoopService(runs, runtime, OpenRouterClient(settings), settings, budget=budget)
+    return AgentRunService(
+        runs, employees, runtime, loop, memories, routines, tasks, settings, budget=budget
+    )
 
 
 async def _drive_one(session: AsyncSession) -> bool:
