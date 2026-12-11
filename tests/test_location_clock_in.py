@@ -5,8 +5,10 @@ enforcement, and the per-employee exemption.
 from __future__ import annotations
 
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.models.employee import Employee, EmployeeStatus, Role
 from tests.conftest import _Seed, auth_headers
 
 # A single office at (19.0, 72.8), 150 m radius.
@@ -112,3 +114,41 @@ async def test_clock_in_unrestricted_by_default(
         "/api/v1/attendance/clock-in", headers=auth_headers(settings, seed.report)
     )
     assert resp.status_code == 201, resp.text
+
+
+async def _make_hr(db: AsyncSession) -> Employee:
+    hr = Employee(
+        hr_external_id="hr-people",
+        work_email="people@corp.test",
+        full_name="Hana HR",
+        role=Role.HR,
+        status=EmployeeStatus.ACTIVE,
+        is_active=True,
+    )
+    db.add(hr)
+    await db.commit()
+    return hr
+
+
+async def test_hr_can_exempt_someone_from_the_geofence(
+    client: AsyncClient, db: AsyncSession, settings: Settings, seed: _Seed
+) -> None:
+    hr = await _make_hr(db)
+    resp = await client.put(
+        f"/api/v1/employees/{seed.report.id}/location-exempt",
+        json={"location_check_exempt": True},
+        headers=auth_headers(settings, hr),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["location_check_exempt"] is True
+
+
+async def test_a_manager_cannot_exempt_their_report_from_the_geofence(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    resp = await client.put(
+        f"/api/v1/employees/{seed.report.id}/location-exempt",
+        json={"location_check_exempt": True},
+        headers=auth_headers(settings, seed.manager),
+    )
+    assert resp.status_code == 403, resp.text

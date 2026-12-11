@@ -234,13 +234,13 @@ async def set_employee_founders_office(
 async def set_employee_location_exempt(
     employee_id: uuid.UUID,
     payload: LocationExemptUpdate,
-    admin: AdminDep,
+    caller: CurrentUserDep,
     service: EmployeeServiceDep,
 ) -> EmployeeRead:
-    """Admin-only: exempt one person from the clock-in office geofence (remote /
-    field staff who can't be on-site)."""
+    """Admin or HR: exempt one person from the clock-in office geofence (remote /
+    field staff who can't be on-site). The service enforces the role."""
     employee = await service.set_location_check_exempt(
-        admin, employee_id, payload.location_check_exempt
+        caller, employee_id, payload.location_check_exempt
     )
     return EmployeeRead.model_validate(employee)
 

@@ -625,8 +625,9 @@ class EmployeeService:
     async def set_location_check_exempt(
         self, caller: CurrentUser, target_id: uuid.UUID, exempt: bool
     ) -> Employee:
-        # A geofence exemption is a policy change — admin-only (rule 5.5).
-        if not caller.is_admin:
+        # A geofence exemption is attendance policy for one person, so HR - who
+        # own attendance across the org - may set it as well as admins. Audited.
+        if caller.role not in (Role.ADMIN, Role.HR):
             raise AuthorizationError()
         employee = await self._employees.get(target_id)
         if employee is None:
