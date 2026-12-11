@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from app.core.exceptions import (
     AuthorizationError,
@@ -20,6 +20,8 @@ from app.core.exceptions import (
     NotFoundError,
 )
 from app.core.logging import get_logger
+from app.core.resignation_notice import last_working_day, notice_days
+from app.core.tenure import TenureStatus, tenure_status
 from app.models.employee import Employee, Role
 from app.models.notification import NotificationKind, NotificationLevel
 from app.models.resignation import Resignation, ResignationStatus
@@ -27,8 +29,14 @@ from app.repositories.audit import AuditRepository
 from app.repositories.employee import EmployeeRepository
 from app.repositories.resignation import ResignationRepository
 from app.schemas.auth import CurrentUser
-from app.schemas.resignation import ResignationCreate, ResignationDecision, ResignationRead
+from app.schemas.resignation import (
+    ResignationCreate,
+    ResignationDecision,
+    ResignationNotice,
+    ResignationRead,
+)
 from app.services.email_service import EmailError, EmailService
+from app.services.leave_policy_service import LeavePolicyService
 from app.services.notification_service import NotificationService
 
 logger = get_logger("app.resignation")
@@ -65,7 +73,9 @@ class ResignationService:
         audit: AuditRepository,
         notifications: NotificationService,
         email: EmailService,
+        leave_policy: LeavePolicyService,
     ) -> None:
+        self._leave_policy = leave_policy
         self._resignations = resignations
         self._employees = employees
         self._audit = audit
@@ -83,10 +93,32 @@ class ResignationService:
             raise NotFoundError()
         return row
 
+    async def notice_for(self, caller: CurrentUser) -> ResignationNotice:
+        """The caller's notice period and last working day if they resign today."""
+        today = datetime.now(UTC).date()
+        on_probation = await self._on_probation(caller.employee_id, today)
+        return ResignationNotice(
+            on_probation=on_probation,
+            notice_days=notice_days(on_probation=on_probation),
+            last_working_day=last_working_day(today, on_probation=on_probation),
+        )
+
+    async def _on_probation(self, employee_id: uuid.UUID, today: date) -> bool:
+        employee = await self._employees.get(employee_id)
+        if employee is None or employee.hire_date is None:
+            return False  # no hire date, no probation window: full notice
+        policy = await self._leave_policy.get_or_create()
+        months = employee.probation_months or int(policy.probation_months)
+        band = tenure_status(employee.hire_date, today, probation_months=months)
+        return band is TenureStatus.PROBATION
+
     async def submit(self, caller: CurrentUser, payload: ResignationCreate) -> Resignation:
         if await self._resignations.has_active(caller.employee_id):
             raise ConflictError("You already have a resignation under review.")
-        row = await self._resignations.create(payload, employee_id=caller.employee_id)
+        notice = await self.notice_for(caller)
+        row = await self._resignations.create(
+            payload, employee_id=caller.employee_id, last_working_day=notice.last_working_day
+        )
         await self._audit.append(
             actor=str(caller.employee_id),
             action="resignation.submit",
@@ -94,7 +126,7 @@ class ResignationService:
         )
         resigner = await self._employees.get(caller.employee_id)
         resigner_name = resigner.full_name if resigner is not None else "An employee"
-        body = f"{resigner_name} · last day {payload.last_working_day:%d %b %Y}"
+        body = f"{resigner_name} · last day {row.last_working_day:%d %b %Y}"
         # Notify + email every HR and Admin - they decide it.
         reviewers = [
             *await self._employees.list_admins(),

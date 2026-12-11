@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from datetime import date
 
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,11 +44,13 @@ class ResignationRepository:
         )
         return own | (resigner_manager == caller.employee_id)
 
-    async def create(self, payload: ResignationCreate, *, employee_id: uuid.UUID) -> Resignation:
+    async def create(
+        self, payload: ResignationCreate, *, employee_id: uuid.UUID, last_working_day: date
+    ) -> Resignation:
         row = Resignation(
             employee_id=employee_id,
             reason=payload.reason,
-            last_working_day=payload.last_working_day,
+            last_working_day=last_working_day,
         )
         self._session.add(row)
         await self._session.flush()

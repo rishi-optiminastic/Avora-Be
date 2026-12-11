@@ -31,16 +31,48 @@ async def test_unauthenticated_rejected(client: AsyncClient, seed: _Seed) -> Non
     assert (await client.get("/api/v1/resignations")).status_code == 401
 
 
-async def test_last_working_day_cannot_be_past(
-    client: AsyncClient, settings: Settings, seed: _Seed
+async def _set_hire(session: AsyncSession, actor: _Seed | object, days_ago: int) -> None:
+    employee = await session.get(Employee, actor.id)  # type: ignore[attr-defined]
+    assert employee is not None
+    employee.hire_date = (datetime.now(UTC) - timedelta(days=days_ago)).date()
+    employee.probation_months = 6
+    await session.commit()
+
+
+async def test_last_working_day_is_set_by_notice_not_the_employee(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
 ) -> None:
+    await _set_hire(db, seed.report, days_ago=400)  # confirmed
     past = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
     resp = await client.post(
         "/api/v1/resignations",
         json={"last_working_day": past},
         headers=auth_headers(settings, seed.report),
     )
-    assert resp.status_code == 422
+    assert resp.status_code == 201, resp.text
+    expected = (datetime.now(UTC) + timedelta(days=30)).date().isoformat()
+    assert resp.json()["last_working_day"] == expected
+
+
+async def test_probation_notice_is_fifteen_days(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    await _set_hire(db, seed.report, days_ago=30)  # still on probation
+    notice = await client.get(
+        "/api/v1/resignations/notice", headers=auth_headers(settings, seed.report)
+    )
+    assert notice.status_code == 200, notice.text
+    body = notice.json()
+    assert body["on_probation"] is True
+    assert body["notice_days"] == 15
+    expected = (datetime.now(UTC) + timedelta(days=15)).date().isoformat()
+    assert body["last_working_day"] == expected
+    submitted = await _submit(client, settings, seed.report)
+    assert submitted["last_working_day"] == expected
+
+
+async def test_notice_needs_a_signed_in_caller(client: AsyncClient, seed: _Seed) -> None:
+    assert (await client.get("/api/v1/resignations/notice")).status_code == 401
 
 
 async def test_employee_submits_and_sees_only_own(

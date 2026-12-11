@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from app.models.resignation import ResignationStatus
 from app.schemas.common import ORMModel
@@ -15,14 +15,17 @@ class ResignationCreate(BaseModel):
     """An employee submits their own resignation."""
 
     reason: str | None = Field(default=None, max_length=2000)
-    last_working_day: date
+    # Ignored: the server sets the last working day from the notice period.
+    # Still accepted so an older client does not fail validation.
+    last_working_day: date | None = None
 
-    @field_validator("last_working_day")
-    @classmethod
-    def _not_in_past(cls, value: date) -> date:
-        if value < datetime.now(UTC).date():
-            raise ValueError("Last working day can't be in the past.")
-        return value
+
+class ResignationNotice(BaseModel):
+    """What the caller's notice period would be if they resigned today."""
+
+    on_probation: bool
+    notice_days: int
+    last_working_day: date
 
 
 class ResignationDecision(BaseModel):

@@ -1291,8 +1291,9 @@ def get_resignation_service(
     audit: Annotated[AuditRepository, Depends(get_audit_repo)],
     notifications: Annotated[NotificationService, Depends(get_notification_service)],
     email: Annotated[EmailService, Depends(get_email_service)],
+    leave_policy: Annotated[LeavePolicyService, Depends(get_leave_policy_service)],
 ) -> ResignationService:
-    return ResignationService(resignations, employees, audit, notifications, email)
+    return ResignationService(resignations, employees, audit, notifications, email, leave_policy)
 
 
 def get_reimbursement_service(

@@ -18,6 +18,7 @@ from app.schemas.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Page
 from app.schemas.resignation import (
     ResignationCreate,
     ResignationDecision,
+    ResignationNotice,
     ResignationRead,
 )
 from app.services.resignation_service import read_for
@@ -39,6 +40,12 @@ async def list_resignations(
         size=size,
         total=total,
     )
+
+
+@router.get("/notice", response_model=ResignationNotice)
+async def my_notice(caller: CurrentUserDep, service: ResignationServiceDep) -> ResignationNotice:
+    """Your notice period and last working day if you resigned today."""
+    return await service.notice_for(caller)
 
 
 @router.post("", response_model=ResignationRead, status_code=status.HTTP_201_CREATED)
