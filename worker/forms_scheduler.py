@@ -27,13 +27,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.tenancy import list_workspace_schemas, use_schema, use_shared_only
 from app.db.session import SessionFactory, engine
 from app.repositories.activity import ActivityRepository
 from app.repositories.attendance_policy import AttendancePolicyRepository
@@ -63,6 +66,24 @@ HEARTBEAT_ENV = "HEARTBEAT_URL_FORMS"
 # unique to this worker).
 _LOCK_KEY = 7_351_904_226
 _MIN_TICK_SECONDS = 60.0
+
+#: The workspace this sweep is working on; None is `public`, the original one.
+#: Every session the scheduler opens goes through `_open`, which points it at
+#: this schema. Before this existed the scheduler only ever saw `public`, so no
+#: other workspace got an automatic probation form or a joiner checklist.
+_SCHEMA: ContextVar[str | None] = ContextVar("forms_schema", default=None)
+
+
+@asynccontextmanager
+async def _open() -> AsyncIterator[AsyncSession]:
+    """A session pointed at the current sweep's workspace."""
+    async with SessionFactory() as session:
+        schema = _SCHEMA.get()
+        if schema is None:
+            await use_shared_only(session)
+        else:
+            await use_schema(session, schema)
+        yield session
 
 
 def _build_detector(session: AsyncSession) -> UntrackedWorkService:
@@ -111,7 +132,7 @@ def _build_service(session: AsyncSession) -> FormAssignmentService:
 
 async def _step(name: str, work: Callable[[FormAssignmentService], Awaitable[object]]) -> None:
     """Run one phase in its own transaction."""
-    async with SessionFactory() as session:
+    async with _open() as session:
         try:
             outcome = await work(_build_service(session))
             await session.commit()
@@ -119,7 +140,7 @@ async def _step(name: str, work: Callable[[FormAssignmentService], Awaitable[obj
             await session.rollback()
             raise
     if outcome:
-        log.info("%s: %s", name, outcome)
+        log.info("%s [%s]: %s", name, _SCHEMA.get() or "public", outcome)
 
 
 async def _tick() -> None:
@@ -131,15 +152,31 @@ async def _tick() -> None:
             log.info("another forms scheduler is running; skipping this tick")
             return
         try:
-            await _run_phases()
+            await _run_every_workspace()
         finally:
             await lock_conn.execute(select(func.pg_advisory_unlock(_LOCK_KEY)))
             await lock_conn.commit()
 
 
+async def _run_every_workspace() -> None:
+    """Every phase, once per workspace. One workspace failing - a missing
+    table on a schema that has not been migrated yet, say - is logged and
+    skipped, and never stops the others."""
+    async with SessionFactory() as session:
+        schemas = await list_workspace_schemas(session)
+    for schema in [None, *schemas]:
+        token = _SCHEMA.set(schema)
+        try:
+            await _run_phases()
+        except Exception as exc:
+            log.warning("workspace %s failed: %s", schema or "public", type(exc).__name__)
+        finally:
+            _SCHEMA.reset(token)
+
+
 async def _run_phases() -> None:
     # The org's day, not the server's: forms open on the org's calendar.
-    async with SessionFactory() as session:
+    async with _open() as session:
         today = await _build_service(session).org_today()
     # Phase 1 commits before anyone is told, so an assignment is durable before
     # its email can go out.
@@ -177,7 +214,7 @@ async def _run_playbooks(today: date) -> None:
     )
     for name, run in sweeps:
         try:
-            async with SessionFactory() as session:
+            async with _open() as session:
                 outcome = await run(_build_playbooks(session))
                 await session.commit()
         except Exception as exc:
@@ -210,7 +247,7 @@ async def _detect_untracked(now: datetime) -> None:
     if not get_settings().untracked_detection_enabled:
         return
     try:
-        async with SessionFactory() as session:
+        async with _open() as session:
             outcome = await _build_detector(session).sweep(now)
             await session.commit()
     except Exception as exc:
@@ -233,12 +270,12 @@ async def _detect_untracked(now: datetime) -> None:
 async def _notify_each(today: date) -> None:
     """One transaction per person told: a crash part-way through keeps the
     record of everyone already mailed, so nobody is mailed twice."""
-    async with SessionFactory() as session:
+    async with _open() as session:
         pending = await _build_service(session).unnotified_ids(today)
     told = 0
     for assignment_id in pending:
         try:
-            async with SessionFactory() as session:
+            async with _open() as session:
                 told += int(await _build_service(session).notify_one(assignment_id))
                 await session.commit()
         except Exception as exc:  # one bad row must not stop the rest

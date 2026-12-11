@@ -329,6 +329,9 @@ class ProbationFormStatus(BaseModel):
     weighted_total: float | None = None
     # Whether this caller may open the answers (HR/admin, or the assignee).
     can_open: bool = False
+    # A plain-words line for a row that is waiting on an earlier one, e.g. the
+    # manager's half of a two-stage review before the employee has submitted.
+    note: str | None = None
 
 
 class ProbationForms(BaseModel):

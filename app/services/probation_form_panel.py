@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 
 from app.core.exceptions import NotFoundError
-from app.models.form import AssignmentStatus, FormAssignment, FormTrigger
+from app.models.form import AssignmentStatus, FormAssignment, FormStage, FormTrigger
 from app.repositories.audit import AuditRepository
 from app.repositories.employee import EmployeeRepository
 from app.repositories.form import (
@@ -64,6 +64,7 @@ class ProbationFormPanelService:
             r[0].trigger: r for r in rows if r[0].status is not AssignmentStatus.CANCELLED
         }
         statuses = [await self._status(caller, t, by_trigger.get(t)) for t in _ORDER]
+        statuses = await self._split_two_stage(caller, statuses, by_trigger)
         # The manager evaluation was folded into the employee's form as its
         # second stage, so there is no longer a separate one to publish or
         # send. Its empty row is work that no longer exists, and listing it is
@@ -105,6 +106,55 @@ class ProbationFormPanelService:
             weighted_total=await self._total(assignment) if can_open else None,
             can_open=can_open,
         )
+
+    async def _split_two_stage(
+        self,
+        caller: CurrentUser,
+        statuses: list[ProbationFormStatus],
+        by_trigger: dict[FormTrigger, AssignmentRow],
+    ) -> list[ProbationFormStatus]:
+        """Show the employee's half and the manager's half as their own rows.
+
+        Since the merge, one assignment carries both halves: the employee fills
+        theirs, then it is handed to the manager. Reported as ONE row, the
+        manager's review had no line of its own - "Self-assessment: submitted by
+        <the manager>" was the only trace of it, which read as if the manager
+        had filled in the employee's form and as if no manager review existed.
+        """
+        row = by_trigger.get(FormTrigger.PROBATION_SELF)
+        if row is None or row[0].stage is None:
+            return statuses
+        assignment, _, assignee_name, subject_name = row
+        combined = next(f for f in statuses if f.trigger is FormTrigger.PROBATION_SELF)
+        employee_done = assignment.stage is FormStage.MANAGER
+        self_row = combined.model_copy(
+            update={
+                "status": AssignmentStatus.SUBMITTED if employee_done else assignment.status,
+                "assignee_name": subject_name,
+                "submitted_at": assignment.handed_over_at if employee_done else None,
+                "weighted_total": None,
+                "note": None,
+            }
+        )
+        manager_row = ProbationFormStatus(
+            trigger=FormTrigger.PROBATION_MANAGER,
+            form_title=combined.form_title,
+            assignment_id=assignment.id if employee_done else None,
+            status=assignment.status if employee_done else None,
+            assignee_name=assignee_name if employee_done else None,
+            available_on=assignment.handed_over_at.date() if assignment.handed_over_at else None,
+            due_on=assignment.due_on if employee_done else None,
+            submitted_at=assignment.submitted_at if employee_done else None,
+            weighted_total=combined.weighted_total,
+            can_open=combined.can_open and employee_done,
+            note=None if employee_done else "Opens for the manager once the self-assessment is in",
+        )
+        rest = [
+            f
+            for f in statuses
+            if f.trigger not in (FormTrigger.PROBATION_SELF, FormTrigger.PROBATION_MANAGER)
+        ]
+        return [self_row, manager_row, *rest]
 
     async def _may_open_answers(self, caller: CurrentUser, assignment: FormAssignment) -> bool:
         """Whether the link on the checklist actually opens.

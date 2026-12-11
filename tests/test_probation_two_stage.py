@@ -114,9 +114,7 @@ async def _senior(db: AsyncSession, seed: _Seed) -> Employee:
 
 
 async def _assignment(db: AsyncSession) -> FormAssignment:
-    rows = await db.execute(
-        select(FormAssignment).execution_options(populate_existing=True)
-    )
+    rows = await db.execute(select(FormAssignment).execution_options(populate_existing=True))
     return rows.scalars().one()
 
 
@@ -146,9 +144,7 @@ def _my_answers(detail: dict, rating: int = 4) -> dict:
 
 
 async def _open(client: AsyncClient, settings: Settings, who: Employee, aid: uuid.UUID):
-    return await client.get(
-        f"/api/v1/forms/assignments/{aid}", headers=auth_headers(settings, who)
-    )
+    return await client.get(f"/api/v1/forms/assignments/{aid}", headers=auth_headers(settings, who))
 
 
 async def _send(db: AsyncSession, settings: Settings, seed: _Seed) -> FormAssignment:
@@ -397,8 +393,8 @@ async def test_a_null_stage_is_not_the_first_stage(db: AsyncSession) -> None:
 
     form = await _two_stage_form(db)
     fields = (
-        await db.execute(select(FormField).where(FormField.form_id == form.id))
-    ).scalars().all()
+        (await db.execute(select(FormField).where(FormField.form_id == form.id))).scalars().all()
+    )
 
     assert len(fields_for_stage(list(fields), None)) == 4, "NULL sees the whole form"
     assert next_stage(list(fields), None) is None, "NULL never hands over"
@@ -499,3 +495,48 @@ def test_handover_steps_depend_on_whether_a_manager_was_found() -> None:
         assignee_id=None,
     )
     assert set(steps_on_handover(parked)) == {3}
+
+
+# --- the checklist panel shows each half --------------------------------- #
+async def _panel(client: AsyncClient, settings: Settings, seed: _Seed) -> dict[str, dict]:
+    res = await client.get(
+        f"/api/v1/forms/probation/{seed.report.id}", headers=auth_headers(settings, seed.admin)
+    )
+    assert res.status_code == 200, res.text
+    return {f["trigger"]: f for f in res.json()["forms"]}
+
+
+async def test_the_panel_shows_the_managers_half_as_its_own_row(
+    db: AsyncSession, settings: Settings, seed: _Seed, client: AsyncClient
+) -> None:
+    """The manager's review used to be invisible: one row, labelled
+    self-assessment, that later read "submitted by" the manager."""
+    assignment = await _send(db, settings, seed)
+    rows = await _panel(client, settings, seed)
+    assert rows["probation_self"]["status"] == "pending"
+    assert rows["probation_self"]["assignee_name"] == seed.report.full_name
+    assert rows["probation_manager"]["status"] is None
+    assert rows["probation_manager"]["note"]
+
+    detail = (await _open(client, settings, seed.report, assignment.id)).json()
+    await client.post(
+        f"/api/v1/forms/assignments/{assignment.id}/submit",
+        json=_my_answers(detail),
+        headers=auth_headers(settings, seed.report),
+    )
+    rows = await _panel(client, settings, seed)
+    assert rows["probation_self"]["status"] == "submitted"
+    assert rows["probation_self"]["assignee_name"] == seed.report.full_name
+    assert rows["probation_manager"]["status"] == "pending"
+    assert rows["probation_manager"]["assignee_name"] == seed.manager.full_name
+
+    detail = (await _open(client, settings, seed.manager, assignment.id)).json()
+    await client.post(
+        f"/api/v1/forms/assignments/{assignment.id}/submit",
+        json=_my_answers(detail),
+        headers=auth_headers(settings, seed.manager),
+    )
+    rows = await _panel(client, settings, seed)
+    assert rows["probation_manager"]["status"] == "submitted"
+    assert rows["probation_manager"]["assignee_name"] == seed.manager.full_name
+    assert rows["probation_self"]["status"] == "submitted"
