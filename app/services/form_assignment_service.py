@@ -472,14 +472,7 @@ class FormAssignmentService:
         if subject is None or not subject.is_active:
             raise NotFoundError()
 
-        rows = [
-            row
-            for row in await self._assignments.probation_for_subject(employee_id, (trigger,))
-            if row.status is not AssignmentStatus.CANCELLED
-        ]
-        if not rows:
-            raise ConflictError("That form has not gone out yet. Send it first.")
-        assignment = rows[0]
+        assignment = await self._resend_target(employee_id, trigger)
         if assignment.status is AssignmentStatus.SUBMITTED:
             raise ConflictError("That form is already in - there is nothing to send again.")
         form = await self._forms.get(assignment.form_id)
@@ -504,6 +497,45 @@ class FormAssignmentService:
             target=f"employee:{employee_id}:{trigger.value}",
         )
         return await self._read(assignment.id)
+
+    async def _resend_target(self, employee_id: uuid.UUID, trigger: FormTrigger) -> FormAssignment:
+        """The assignment a resend for `trigger` should chase.
+
+        The manager's review is the second stage of the employee's own form,
+        not a form of its own, so "email the manager again" has to find the
+        SELF assignment once it has been handed over. Asking for MANAGER alone
+        found nothing and answered "not gone out yet" for a review the manager
+        was sitting on. Likewise the employee's half, once handed over, is done:
+        chasing it would email the manager about the employee's part.
+        """
+        lookup = (
+            (FormTrigger.PROBATION_SELF, FormTrigger.PROBATION_MANAGER)
+            if trigger is FormTrigger.PROBATION_MANAGER
+            else (trigger,)
+        )
+        rows = [
+            row
+            for row in await self._assignments.probation_for_subject(employee_id, lookup)
+            if row.status is not AssignmentStatus.CANCELLED
+        ]
+        if trigger is FormTrigger.PROBATION_MANAGER:
+            rows = [
+                r
+                for r in rows
+                if r.trigger is FormTrigger.PROBATION_MANAGER or r.stage is FormStage.MANAGER
+            ]
+            if not rows:
+                raise ConflictError(
+                    "The manager's part opens once the employee submits theirs. "
+                    "Chase the employee instead."
+                )
+        elif trigger is FormTrigger.PROBATION_SELF and rows and rows[0].stage is FormStage.MANAGER:
+            raise ConflictError(
+                "The employee has already submitted their part. It is with the manager now."
+            )
+        if not rows:
+            raise ConflictError("That form has not gone out yet. Send it first.")
+        return rows[0]
 
     async def _issue_probation_form(
         self, form: Form, subject: Employee, ends_on: date, today: date

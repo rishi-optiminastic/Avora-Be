@@ -540,6 +540,60 @@ async def test_a_form_that_never_went_out_cannot_be_resent(
     assert "not gone out" in res.json()["error"]["message"].lower()
 
 
+async def _hand_to_manager(db: AsyncSession, seed: _Seed) -> FormAssignment:
+    """Put the review where it is after the employee submits their half."""
+    (row,) = await _rows(db, seed.report)
+    row.stage = FormStage.MANAGER
+    row.assignee_id = seed.manager.id
+    row.handed_over_at = datetime.now(UTC)
+    row.notified_at = datetime.now(UTC) - timedelta(days=3)
+    await db.commit()
+    return row
+
+
+async def test_the_managers_half_can_be_chased(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    """The manager's review lives on the employee's form, so asking for the
+    manager form must find it once handed over - it used to answer 'not gone out'."""
+    await _two_stage_form(db)
+    await _ends_in(db, seed.report, 10)
+    await _send_by_hand(client, settings, seed.admin, seed.report)
+    before = (await _hand_to_manager(db, seed)).notified_at
+
+    res = await _resend(client, settings, seed.admin, seed.report, FormTrigger.PROBATION_MANAGER)
+    assert res.status_code == 200, res.text
+    (row,) = await _rows(db, seed.report)
+    assert row.notified_at != before
+    assert row.assignee_id == seed.manager.id, "still with the manager"
+
+
+async def test_the_managers_half_is_not_chased_before_handover(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    await _two_stage_form(db)
+    await _ends_in(db, seed.report, 10)
+    await _send_by_hand(client, settings, seed.admin, seed.report)
+
+    res = await _resend(client, settings, seed.admin, seed.report, FormTrigger.PROBATION_MANAGER)
+    assert res.status_code == 409, res.text
+    assert "employee" in res.json()["error"]["message"].lower()
+
+
+async def test_the_employees_half_is_not_chased_after_handover(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    """Chasing it then would email the manager about the employee's part."""
+    await _two_stage_form(db)
+    await _ends_in(db, seed.report, 10)
+    await _send_by_hand(client, settings, seed.admin, seed.report)
+    await _hand_to_manager(db, seed)
+
+    res = await _resend(client, settings, seed.admin, seed.report)
+    assert res.status_code == 409, res.text
+    assert "with the manager" in res.json()["error"]["message"].lower()
+
+
 async def test_a_submitted_form_is_not_chased(
     client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
 ) -> None:
