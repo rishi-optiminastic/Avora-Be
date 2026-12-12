@@ -66,6 +66,7 @@ class FormService:
     async def library(self, caller: CurrentUser) -> list[FormSummary]:
         manage = can_manage_forms(caller)
         forms = await self._forms.list(include_drafts=manage, include_archived=manage)
+        forms = await self._without_empty_manager_forms(forms)
         if not manage:
             department = await self._department(caller)
             forms = [f for f in forms if self._visible(caller, f, department)]
@@ -259,12 +260,19 @@ class FormService:
         ids = [f.id for f in forms]
         questions = await self._forms.question_counts(ids)
         counts = await self._forms.assignment_counts(ids) if with_counts else {}
+        manager_questions = await self._forms.manager_question_counts(ids)
+        with_manager = await self._forms.with_manager_counts(ids) if with_counts else {}
         summaries = [
             to_summary(
                 f,
                 question_count=questions.get(f.id, 0),
                 response_count=counts.get((f.id, AssignmentStatus.SUBMITTED), 0),
                 pending_count=counts.get((f.id, AssignmentStatus.PENDING), 0),
+            ).model_copy(
+                update={
+                    "manager_question_count": manager_questions.get(f.id, 0),
+                    "with_manager_count": with_manager.get(f.id, 0),
+                }
             )
             for f in forms
         ]
@@ -274,6 +282,20 @@ class FormService:
             s.model_copy(update={"visible_departments": [], "visible_employee_ids": []})
             for s in summaries
         ]
+
+    async def _without_empty_manager_forms(self, forms: Sequence[Form]) -> list[Form]:
+        """Drop the retired, question-less manager evaluation forms.
+
+        The manager's review became the second half of the employee's own
+        form; the old "Probation Evaluation - Reporting Manager" rows that
+        remain have no questions and never go out. Listed beside the real
+        form they read as the manager form, and as one that does nothing.
+        """
+        retired = [f.id for f in forms if f.trigger is FormTrigger.PROBATION_MANAGER]
+        if not retired:
+            return list(forms)
+        counts = await self._forms.question_counts(retired)
+        return [f for f in forms if f.id not in retired or counts.get(f.id, 0) > 0]
 
     async def _log(self, caller: CurrentUser, action: str, form: Form) -> None:
         await self._audit.append(

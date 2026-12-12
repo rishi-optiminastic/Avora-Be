@@ -179,9 +179,14 @@ class FormSummary(BaseModel):
     published_at: datetime | None
     updated_at: datetime
     question_count: int
+    # Of `question_count`, how many the reporting manager answers after the
+    # employee submits (two-stage forms only; 0 otherwise).
+    manager_question_count: int = 0
     # HR/admin only; zero for everyone else.
     response_count: int = 0
     pending_count: int = 0
+    # Of `pending_count`, how many the employee has done and a manager now holds.
+    with_manager_count: int = 0
 
 
 class FormRead(FormSummary):

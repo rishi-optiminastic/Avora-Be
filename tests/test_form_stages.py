@@ -513,3 +513,48 @@ async def test_a_two_stage_form_can_be_built_through_the_api(
     draft = await client.post(f"/api/v1/forms/{form['id']}/versions", headers=admin)
     assert draft.status_code == 201, draft.text
     assert _stages(draft.json()) == ["employee", "manager", "manager"]
+
+
+# --------------------------------------------------------------------------- #
+# The library card: the manager's half has to be visible on the form itself,
+# because there is no separate manager form any more.
+# --------------------------------------------------------------------------- #
+async def _library(client: AsyncClient, settings: Settings, who: Employee) -> list[dict]:
+    res = await client.get("/api/v1/forms", headers=auth_headers(settings, who))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    return body if isinstance(body, list) else body["items"]
+
+
+async def test_the_library_shows_the_managers_half_and_who_holds_it(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    form, mine, _ = await _two_stage_form(db)
+    await _send(client, settings, seed.admin, form, seed.report)
+    created = await _assignment(db)
+    await _submit(client, settings, seed.report, created.id, mine, "Shipped a lot.")
+
+    (card,) = [f for f in await _library(client, settings, seed.admin) if f["id"] == str(form.id)]
+    assert card["question_count"] == 2
+    assert card["manager_question_count"] == 1
+    assert card["pending_count"] == 1
+    assert card["with_manager_count"] == 1
+
+
+async def test_the_retired_empty_manager_form_is_not_listed(
+    client: AsyncClient, settings: Settings, seed: _Seed, db: AsyncSession
+) -> None:
+    """It has no questions and never goes out; listed, it read as THE manager form."""
+    empty = Form(
+        family_id=uuid.uuid4(),
+        title="Probation Evaluation - Reporting Manager",
+        status=FormStatus.DRAFT,
+        trigger=FormTrigger.PROBATION_MANAGER,
+        due_days=7,
+        rating_labels=_LABELS,
+    )
+    db.add(empty)
+    await db.commit()
+
+    ids = {f["id"] for f in await _library(client, settings, seed.admin)}
+    assert str(empty.id) not in ids

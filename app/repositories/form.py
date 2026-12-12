@@ -26,6 +26,7 @@ from app.models.form import (
     FormField,
     FormFieldType,
     FormResponse,
+    FormStage,
     FormStatus,
     FormTrigger,
 )
@@ -158,6 +159,21 @@ class FormRepository:
         )
         return {form_id: int(count) for form_id, count in rows.all()}
 
+    async def manager_question_counts(self, form_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, int]:
+        """Questions in the manager's half of each two-stage form (0 when none)."""
+        if not form_ids:
+            return {}
+        rows = await self._session.execute(
+            select(FormField.form_id, func.count(FormField.id))
+            .where(
+                FormField.form_id.in_(form_ids),
+                FormField.type != FormFieldType.SECTION,
+                FormField.stage == FormStage.MANAGER,
+            )
+            .group_by(FormField.form_id)
+        )
+        return {form_id: int(count) for form_id, count in rows.all()}
+
     # --- counts for HR ---------------------------------------------------- #
     async def assignment_counts(
         self, form_ids: Sequence[uuid.UUID]
@@ -170,6 +186,22 @@ class FormRepository:
             .group_by(FormAssignment.form_id, FormAssignment.status)
         )
         return {(form_id, status): int(count) for form_id, status, count in rows.all()}
+
+    async def with_manager_counts(self, form_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, int]:
+        """Pending assignments of each form that the employee has handed to
+        their manager: the part of "pending" that is waiting on a manager."""
+        if not form_ids:
+            return {}
+        rows = await self._session.execute(
+            select(FormAssignment.form_id, func.count(FormAssignment.id))
+            .where(
+                FormAssignment.form_id.in_(form_ids),
+                FormAssignment.status == AssignmentStatus.PENDING,
+                FormAssignment.stage == FormStage.MANAGER,
+            )
+            .group_by(FormAssignment.form_id)
+        )
+        return {form_id: int(count) for form_id, count in rows.all()}
 
     async def cancel_unsent(self, family_id: uuid.UUID, trigger: FormTrigger | None = None) -> None:
         """Cancel the assignments of any version of this form that nobody has
