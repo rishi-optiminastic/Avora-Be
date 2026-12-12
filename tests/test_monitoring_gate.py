@@ -2,7 +2,7 @@
 
 We store activity/screenshots ONLY during an open work session on a working day.
 Outside that window nothing is stored: before check-in, after checkout (by any
-source — dashboard, auto, or biometric), and on non-working days (e.g. Sunday).
+source — dashboard, auto, or biometric). A weekly off only matters when nobody clocked in.
 The agent is not told to stop — ingest still returns 202; we simply store nothing.
 
 Tests pin `working_days_per_week` so the day-of-week gate is deterministic
@@ -136,15 +136,23 @@ async def test_resumes_after_clock_back_in(
     assert await _stored_count(db, seed) == 1
 
 
-async def test_dropped_on_non_working_day(
+async def test_dropped_on_non_working_day_when_not_clocked_in(
     client: AsyncClient, db: AsyncSession, seed: _Seed
 ) -> None:
-    # No working days configured → even an open session is not captured (proves the
-    # day-of-week gate, e.g. a Sunday, drops regardless of check-in state).
+    # A weekly off with no clock-in: the agent may still post, nothing is stored.
+    await _set_working_days(db, 0)
+    assert await _ingest(client, seed) == 202
+    assert await _stored_count(db, seed) == 0
+
+
+async def test_stored_on_non_working_day_when_clocked_in(
+    client: AsyncClient, db: AsyncSession, seed: _Seed
+) -> None:
+    # The office opened on a weekly off and they punched in: that is a working day.
     await _set_working_days(db, 0)
     await _add_session(db, seed, source="biometric", clock_out_source=None, open_session=True)
     assert await _ingest(client, seed) == 202
-    assert await _stored_count(db, seed) == 0
+    assert await _stored_count(db, seed) == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -170,11 +178,20 @@ async def test_state_says_capturing_during_an_open_session(db: AsyncSession, see
     assert await gate.should_suppress(seed.report.id) is False
 
 
-async def test_state_blames_the_day_not_the_person(db: AsyncSession, seed: _Seed) -> None:
-    # An open session on a non-working day: still nothing stored, but the reason
-    # is the calendar - chasing the employee would be wrong.
+async def test_clocking_in_on_a_weekly_off_is_captured(db: AsyncSession, seed: _Seed) -> None:
+    # The office opened on a weekly off and they clocked in: they are working,
+    # so their activity is kept like any other day.
     await _set_working_days(db, 0)
     await _add_session(db, seed, source="dashboard", clock_out_source=None, open_session=True)
+    gate = _gate(db)
+    assert await gate.state_for(seed.report.id) is CaptureWindowState.CAPTURING
+    assert await gate.should_suppress(seed.report.id) is False
+
+
+async def test_state_blames_the_day_not_the_person(db: AsyncSession, seed: _Seed) -> None:
+    # Not clocked in on a weekly off: nothing stored, and the reason is the
+    # calendar - chasing the employee would be wrong.
+    await _set_working_days(db, 0)
     assert await _gate(db).state_for(seed.report.id) is CaptureWindowState.NON_WORKING_DAY
 
 

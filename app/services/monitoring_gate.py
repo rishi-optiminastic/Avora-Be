@@ -1,12 +1,12 @@
 """Monitoring gate — should we accept monitoring ingest for this employee now?
 
 We capture ONLY while the employee is actively checked in — i.e. there is an
-OPEN work session (clocked in, not yet clocked out) — and only on a working day
-(per the attendance policy's working-days-per-week). Everything outside that
+OPEN work session (clocked in, not yet clocked out), on any day: an office that
+opens on a weekly off is a working day for whoever clocks in. Everything outside that
 window is dropped and stored as nothing:
   - before check-in (no session open yet),
   - after checkout (session closed, by any source — dashboard, auto, biometric),
-  - non-working days (e.g. Sunday / the configured weekend).
+  - non-working days, unless the employee clocked in anyway.
 
 Enforcement is server-side on purpose (the agent is untrusted, Security rule
 5.4); the device may keep posting, but the trusted layer drops it.
@@ -66,21 +66,20 @@ class MonitoringGateService:
         ids = list(dict.fromkeys(employee_ids))
         if not ids:
             return {}
+        # An open session wins over the calendar. When the office opens on a
+        # weekly off (an extra working Saturday), the people who clock in are
+        # working and their activity is kept, exactly as on any other day.
+        clocked_in = await self._sessions.open_employee_ids(ids)
         spec = await self._policy.spec()
         now_local = (now or datetime.now(UTC)).astimezone(ZoneInfo(spec.timezone))
-        # Non-working day — including the alternate Saturdays that are weekly offs,
-        # are off (5 ⇒ Sat & Sun off, 6 ⇒ Sun off). Nobody is captured, so there is
-        # no point asking who is clocked in.
-        if not is_working_day(now_local.date(), spec.working_days_per_week):
-            return dict.fromkeys(ids, CaptureWindowState.NON_WORKING_DAY)
-        # Only capture while clocked in. No open session ⇒ before check-in or after
-        # checkout ⇒ suppress.
-        clocked_in = await self._sessions.open_employee_ids(ids)
+        # Not clocked in: say why, so the fleet view blames the calendar (nobody's
+        # to fix) rather than the person on their weekly off.
+        idle_state = (
+            CaptureWindowState.NOT_CLOCKED_IN
+            if is_working_day(now_local.date(), spec.working_days_per_week)
+            else CaptureWindowState.NON_WORKING_DAY
+        )
         return {
-            employee_id: (
-                CaptureWindowState.CAPTURING
-                if employee_id in clocked_in
-                else CaptureWindowState.NOT_CLOCKED_IN
-            )
+            employee_id: (CaptureWindowState.CAPTURING if employee_id in clocked_in else idle_state)
             for employee_id in ids
         }
