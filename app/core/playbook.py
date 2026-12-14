@@ -180,9 +180,7 @@ def last_day_of(year: int, month: int) -> date:
     return date(year, month, monthrange(year, month)[1])
 
 
-def month_anchor(
-    trigger: PlaybookTrigger, today: date, trigger_days: int | None
-) -> date | None:
+def month_anchor(trigger: PlaybookTrigger, today: date, trigger_days: int | None) -> date | None:
     """The day a monthly playbook's steps count from, or None if not due today.
 
     MONTH_START anchors on the 1st and fires `trigger_days` later, so a

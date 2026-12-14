@@ -64,9 +64,7 @@ class RoomMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     topic_key: Mapped[str] = mapped_column(String(128), default="general", index=True)
 
     #: Pinning is curation, so it is HR/admin only even though posting is not.
-    pinned_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), default=None
-    )
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     pinned_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("employees.id", ondelete="SET NULL"), default=None
     )

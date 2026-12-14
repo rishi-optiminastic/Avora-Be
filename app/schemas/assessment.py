@@ -214,6 +214,7 @@ class AttemptRead(BaseModel):
         snapshot field. Zero only ever exists between those two steps.
         """
         return 0 if value is None else value
+
     employee_id: uuid.UUID
     employee_name: str | None = None
     status: AttemptStatus

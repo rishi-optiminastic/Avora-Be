@@ -83,7 +83,5 @@ async def _poll(topic_keys: list[str], since: datetime) -> list[RoomMessageRead]
     """One short-lived session per tick - never hold a pooled connection open
     for as long as somebody leaves a tab open."""
     async with SessionFactory() as session:
-        rows = await RoomRepository(session).recent(
-            topic_keys, now=datetime.now(UTC), since=since
-        )
+        rows = await RoomRepository(session).recent(topic_keys, now=datetime.now(UTC), since=since)
         return [_to_message(m, name) for m, name in rows]

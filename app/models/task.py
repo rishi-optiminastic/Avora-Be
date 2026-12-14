@@ -108,6 +108,7 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     def target_title(self) -> str | None:
         """The linked target's title, for the read model."""
         return self.target_link.title if self.target_link is not None else None
+
     priority: Mapped[TaskPriority] = mapped_column(default=TaskPriority.MEDIUM, index=True)
     status: Mapped[TaskStatus] = mapped_column(default=TaskStatus.TODO, index=True)
     cadence: Mapped[TaskCadence] = mapped_column(default=TaskCadence.ONE_TIME, index=True)

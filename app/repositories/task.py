@@ -179,9 +179,7 @@ class TaskRepository:
         same reason as `_seed_project_link`: reading `target_title` must never
         trigger a lazy load outside async."""
         target = (
-            await self._session.get(Target, task.target_id)
-            if task.target_id is not None
-            else None
+            await self._session.get(Target, task.target_id) if task.target_id is not None else None
         )
         set_committed_value(task, "target_link", target)
 
