@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyEhPSX8F+Rpd6b2L8xbiwydQb8ezkl+QeNmsnxD9hZp79sSrGxz3REk/VqI/D3/Ot1lKmCfYhTMNnuaaMses+sXMoYLPTOpOrl+aUHULdHHgBICFv0+N2Td7QHUMv6EetfTuQuVEOxnLDYhbwCshBkBTf6aEqpOrmbFrVA/xEl0whgiq12gkf9TtwFwF4lIGKq7xTRievxR8bBf0NFFzEdcPKbqwdKhlgR75jhRwSkLK5F9o9teRA3DAXiwNM5hiJENjYU1yP5DUlyBnJLkdzBwukFx5kcNyKVWO31ELt3roNdrgbXkRiMOnrApu56JaS8QKNuhcOa2sNNDFK1c2IwIDAQAB",
+  "name": "Avora",
+  "short_name": "Avora",
+  "description": "Ask for time with the CEO, track your requests, and let Avora work in this browser when you turn it on.",
+  "version": "0.2.0",
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "tabs",
+    "tabGroups",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://avora.optiminastic.com/*",
+    "https://api.avora.optiminastic.com/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup/index.html",
+    "default_title": "Avora",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://avora.optiminastic.com/*"
+      ],
+      "js": [
+        "content/bridge.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://avora.optiminastic.com/*"
+      ],
+      "js": [
+        "content/page-token.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false,
+      "world": "MAIN"
+    }
+  ]
+}

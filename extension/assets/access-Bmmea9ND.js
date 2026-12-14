@@ -1,0 +1,2 @@
+const t=["http://*/*","https://*/*"];function o(){return chrome.permissions.contains({origins:t})}function s(){return chrome.permissions.request({origins:t})}function r(){return chrome.permissions.remove({origins:t})}const c={token:"agent.token",connected:"agent.connected",allowedDomains:"agent.allowedDomains"};function i(n){if(typeof n!="object"||n===null)return!1;const e=n.type;return e==="avora-reconnect"||e==="avora-stop"||e==="avora-agent-off"}export{c as A,r as d,o as h,i,s as r};
+//# sourceMappingURL=access-Bmmea9ND.js.map

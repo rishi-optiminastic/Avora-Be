@@ -151,7 +151,10 @@ class Settings(BaseSettings):
     # file share to install it. Relative to the repo root in development; set
     # explicitly in a deploy whose image does not include the directory, and
     # the download simply 404s if it is not there.
-    agent_extension_path: str = "../agent-extension"
+    # The built Avora Chrome extension (meetings + browser agent), refreshed
+    # from `ext/` with `pnpm build && pnpm ship`. Inside the repo so the image
+    # carries it: the old sibling `../agent-extension` never reached production.
+    agent_extension_path: str = "extension"
 
     # Agent integrations ---------------------------------------------------------
     # Composio holds each person's OAuth connections and exposes other

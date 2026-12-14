@@ -511,7 +511,7 @@ async def download_extension(caller: CurrentUserDep, settings: SettingsDep) -> R
     return Response(
         content=archive,
         media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="avora-agent-extension.zip"'},
+        headers={"Content-Disposition": 'attachment; filename="avora-extension.zip"'},
     )
 
 

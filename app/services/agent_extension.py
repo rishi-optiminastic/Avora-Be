@@ -20,7 +20,7 @@ import zipfile
 #: local `.env` ending up in a file people are told to install is exactly the
 #: accident this list exists to stop.
 _SKIP_DIRECTORIES = frozenset({".git", "node_modules", "__pycache__", ".DS_Store"})
-_SKIP_SUFFIXES = (".zip", ".log", ".pem", ".key")
+_SKIP_SUFFIXES = (".zip", ".log", ".pem", ".key", ".map")
 _SKIP_NAMES = frozenset({".env", ".env.local"})
 
 MAX_FILES = 200
