@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.config import Settings
 from app.core.exceptions import AuthorizationError, NotFoundError, ValidationError
+from app.core.payout_account import PayoutAccount, payout_account
 from app.core.payroll import (
     CalcConfig,
     EmployerContributions,
@@ -38,7 +39,7 @@ from app.core.payroll import (
 from app.core.payroll_export import PayrollExportRow, build_payroll_xlsx, fmt_register_date
 from app.core.payslip_pdf import PayslipLineItem, PayslipPdfData, render_payslip_pdf
 from app.core.pii_crypto import decrypt_pii
-from app.models.compensation import Compensation, PayPeriod
+from app.models.compensation import Compensation, PayPeriod, PayrollAccount
 from app.models.employee import Employee, Role
 from app.models.leave import LeaveType
 from app.models.payroll_adjustment import (
@@ -519,9 +520,10 @@ class PayrollService:
         )
         net_salary = rupees(line.net_minor - line.reimbursement_minor)
         reimbursement = rupees(reimbursement_minor)
+        bank = payout_account(comp) if comp is not None else None
         account_number = (
-            decrypt_pii(self._settings, comp.account_number_encrypted)
-            if comp is not None and comp.account_number_encrypted
+            decrypt_pii(self._settings, bank.number_encrypted)
+            if bank is not None and bank.number_encrypted
             else ""
         )
         return PayrollExportRow(
@@ -536,10 +538,10 @@ class PayrollService:
             date_of_birth=fmt_register_date(emp.date_of_birth if emp is not None else None),
             last_working_day="",
             payment_mode=(comp.payment_mode if comp is not None else "Bank Transfer"),
-            account_holder=(comp.account_holder_name or "") if comp is not None else "",
-            bank_name=(comp.bank_name or "") if comp is not None else "",
+            account_holder=_holder(bank, line.name),
+            bank_name=(bank.bank_name or "") if bank is not None else "",
             account_number=account_number,
-            ifsc=(comp.ifsc_code or "") if comp is not None else "",
+            ifsc=(bank.ifsc_code or "") if bank is not None else "",
             ctc_annual=rupees(line.monthly_ctc_minor * 12),
             gross_annual=rupees(line.breakdown.gross_minor * 12),
             # The same day counts the estimate shows, on the same calendar basis.
@@ -601,9 +603,10 @@ class PayrollService:
         same CMS import as the salary register.
         """
         amount = round(reimbursement_minor / 100)
+        bank = payout_account(comp) if comp is not None else None
         account_number = (
-            decrypt_pii(self._settings, comp.account_number_encrypted)
-            if comp is not None and comp.account_number_encrypted
+            decrypt_pii(self._settings, bank.number_encrypted)
+            if bank is not None and bank.number_encrypted
             else ""
         )
         return PayrollExportRow(
@@ -618,10 +621,10 @@ class PayrollService:
             date_of_birth=fmt_register_date(emp.date_of_birth if emp is not None else None),
             last_working_day="",
             payment_mode=(comp.payment_mode if comp is not None else "Bank Transfer"),
-            account_holder=(comp.account_holder_name or "") if comp is not None else "",
-            bank_name=(comp.bank_name or "") if comp is not None else "",
+            account_holder=_holder(bank, line.name),
+            bank_name=(bank.bank_name or "") if bank is not None else "",
             account_number=account_number,
-            ifsc=(comp.ifsc_code or "") if comp is not None else "",
+            ifsc=(bank.ifsc_code or "") if bank is not None else "",
             ctc_annual=0,
             gross_annual=0,
             base_days=0.0,
@@ -861,7 +864,10 @@ class PayrollService:
             # must not be taxed. `prorated.net_minor` stays the salary-only figure
             # the register's own net column is built from — no double count.
             net_minor=prorated.net_minor + reimbursement_minor,
-            missing_compensation=comp is None,
+            # A record with no pay is as missing as no record: one is created
+            # by saving bank details alone, or by the Circle sync filling the
+            # personal account, and neither says what the person earns.
+            missing_compensation=comp is None or comp.amount_minor <= 0,
         )
 
     async def my_slip(
@@ -1416,3 +1422,14 @@ def _present_days(summary: AttendanceMonthSummary | None) -> float:
         # which already weights HALF_DAY at 0.5.
         + 0.5 * summary.half_day_leave_days
     )
+
+
+def _holder(bank: PayoutAccount | None, employee_name: str) -> str:
+    """The register's account-holder column. A personal account is the
+    employee's own, and Circle sends no holder name, so it carries their name;
+    a salary account shows exactly what HR entered, blank included."""
+    if bank is None:
+        return ""
+    if bank.source is PayrollAccount.PERSONAL:
+        return bank.holder_name or employee_name
+    return bank.holder_name or ""

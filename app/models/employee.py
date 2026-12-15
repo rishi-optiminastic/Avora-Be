@@ -165,6 +165,11 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Exempt from the office geofence on clock-in (genuine remote / field staff).
     # Admin-set; only meaningful when the org requires location for clock-in.
     location_check_exempt: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Left out of the auto-checkout sweep (night shifts, people who work late
+    # on purpose): their open session is never closed for them. HR/Admin-set.
+    auto_checkout_exempt: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     # Outside access for a FORMER employee here: someone who left (usually by a
     # transfer to a sister workspace) and now administers or leads work here on
     # behalf of it. The row stays inactive and never becomes a guest, so the

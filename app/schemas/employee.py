@@ -33,6 +33,7 @@ class EmployeeRead(ORMModel):
     assigns_org_wide: bool = False
     founders_office: bool = False
     location_check_exempt: bool = False
+    auto_checkout_exempt: bool = False
     # Holds an account here on behalf of another workspace: full role, but not
     # this workspace's personnel. Defaulted so existing callers are unaffected.
     is_guest: bool = False

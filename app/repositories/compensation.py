@@ -13,7 +13,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.compensation import AccountType, Compensation, PayPeriod
+from app.models.compensation import AccountType, Compensation, PayPeriod, PayrollAccount
 from app.schemas.compensation import CompensationWrite
 
 # The columns Circle owns (plus the effective date it may fill). The Circle
@@ -23,6 +23,18 @@ from app.schemas.compensation import CompensationWrite
 # Circle ever sends a real value (see CompensationService.set). Bank details are
 # NOT here: Circle holds the person's personal account, Avora the corporate
 # salary account payroll pays into, and the two are deliberately different.
+#: What the Circle sync may write about bank accounts: the PERSONAL account
+#: and the salary-account flag. Never the salary account's own columns.
+CIRCLE_BANK_FIELDS = frozenset(
+    {
+        "personal_bank_name",
+        "personal_account_number_encrypted",
+        "personal_ifsc_code",
+        "personal_synced_at",
+        "salary_account_created",
+    }
+)
+
 CIRCLE_OWNED_FIELDS = frozenset(
     {
         "amount_minor",
@@ -116,5 +128,34 @@ class CompensationRepository:
             if key in CIRCLE_OWNED_FIELDS:
                 setattr(record, key, value)
         record.updated_by = None
+        await self._session.flush()
+        return record
+
+    async def apply_circle_bank(
+        self, employee_id: uuid.UUID, fields: Mapping[str, object]
+    ) -> Compensation:
+        """Set the personal-account fields Circle sent (get-or-create). Anything
+        outside `CIRCLE_BANK_FIELDS` is ignored, so a mistake in the caller can
+        never reach the salary account."""
+        record = await self.get_for_employee(employee_id)
+        if record is None:
+            record = Compensation(employee_id=employee_id)
+            self._session.add(record)
+        for key, value in fields.items():
+            if key in CIRCLE_BANK_FIELDS:
+                setattr(record, key, value)
+        await self._session.flush()
+        return record
+
+    async def set_payroll_account(
+        self, employee_id: uuid.UUID, choice: PayrollAccount | None, updated_by: uuid.UUID
+    ) -> Compensation:
+        """HR's pick of account for payroll; None goes back to automatic."""
+        record = await self.get_for_employee(employee_id)
+        if record is None:
+            record = Compensation(employee_id=employee_id)
+            self._session.add(record)
+        record.payroll_account = choice
+        record.updated_by = updated_by
         await self._session.flush()
         return record

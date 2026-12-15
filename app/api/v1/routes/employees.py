@@ -39,7 +39,7 @@ from app.schemas.employee import (
     SelfProfileUpdate,
     WorkEmailUpdate,
 )
-from app.schemas.office_location import LocationExemptUpdate
+from app.schemas.office_location import AutoCheckoutExemptUpdate, LocationExemptUpdate
 from app.services.employee_service import MAX_AVATAR_BYTES
 
 router = APIRouter(prefix="/employees", tags=["employees"])
@@ -241,6 +241,21 @@ async def set_employee_location_exempt(
     field staff who can't be on-site). The service enforces the role."""
     employee = await service.set_location_check_exempt(
         caller, employee_id, payload.location_check_exempt
+    )
+    return EmployeeRead.model_validate(employee)
+
+
+@router.put("/{employee_id}/auto-checkout-exempt", response_model=EmployeeRead)
+async def set_employee_auto_checkout_exempt(
+    employee_id: uuid.UUID,
+    payload: AutoCheckoutExemptUpdate,
+    caller: CurrentUserDep,
+    service: EmployeeServiceDep,
+) -> EmployeeRead:
+    """Admin or HR: switch auto-checkout off or on for one person (night shifts,
+    people who work late on purpose). The service enforces the role."""
+    employee = await service.set_auto_checkout_exempt(
+        caller, employee_id, payload.auto_checkout_exempt
     )
     return EmployeeRead.model_validate(employee)
 

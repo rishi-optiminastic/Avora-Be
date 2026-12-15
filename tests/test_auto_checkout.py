@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,7 +23,7 @@ from app.repositories.employee import EmployeeRepository
 from app.repositories.work_session import WorkSessionRepository
 from app.services.attendance_policy_service import AttendancePolicyService
 from app.services.auto_checkout_service import AutoCheckoutService
-from tests.conftest import _Seed
+from tests.conftest import _Seed, auth_headers
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -182,3 +183,64 @@ async def test_prior_day_with_a_dead_agent_falls_back_to_the_work_end(
     assert refreshed.clock_out_at is not None
     # 6 PM work-end, not the 9:31 AM ping.
     assert refreshed.clock_out_at.astimezone(IST).hour == 18
+
+
+# --------------------------------------------------------------------------- #
+# Switched off for one person
+# --------------------------------------------------------------------------- #
+async def test_a_person_switched_off_is_never_auto_closed(
+    db: AsyncSession, seed: _Seed, settings: Settings
+) -> None:
+    """Same evidence that closes anyone else's session; theirs stays open."""
+    seed.report.auto_checkout_exempt = True
+    await db.commit()
+    session = await _open_session_today(db, seed)
+    await _seen_at(db, seed, _ist_today(18, 40))
+
+    closed = await _build_service(db, settings).run_due(_ist_today(*_AFTER_TRIGGER))
+
+    assert closed == 0
+    refreshed = (
+        await db.execute(select(WorkSession).where(WorkSession.id == session.id))
+    ).scalar_one()
+    assert refreshed.clock_out_at is None
+
+
+def _exempt_url(seed: _Seed) -> str:
+    return f"/api/v1/employees/{seed.report.id}/auto-checkout-exempt"
+
+
+async def test_hr_and_admin_can_switch_it_off_and_on(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    off = await client.put(
+        _exempt_url(seed),
+        json={"auto_checkout_exempt": True},
+        headers=auth_headers(settings, seed.admin),
+    )
+    assert off.status_code == 200, off.text
+    assert off.json()["auto_checkout_exempt"] is True
+
+    on = await client.put(
+        _exempt_url(seed),
+        json={"auto_checkout_exempt": False},
+        headers=auth_headers(settings, seed.admin),
+    )
+    assert on.json()["auto_checkout_exempt"] is False
+
+
+async def test_nobody_else_can_switch_it(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    for who in (seed.report, seed.manager, seed.outsider):
+        res = await client.put(
+            _exempt_url(seed),
+            json={"auto_checkout_exempt": True},
+            headers=auth_headers(settings, who),
+        )
+        assert res.status_code == 403, f"{who.full_name}: {res.status_code}"
+
+
+async def test_switching_needs_a_signed_in_caller(client: AsyncClient, seed: _Seed) -> None:
+    res = await client.put(_exempt_url(seed), json={"auto_checkout_exempt": True})
+    assert res.status_code == 401

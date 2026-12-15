@@ -113,13 +113,24 @@ async def test_open_session_on_a_working_day_is_capturing(
 async def test_a_non_working_day_is_named_rather_than_blamed_on_the_person(
     client: AsyncClient, db: AsyncSession, settings: Settings, seed: _Seed
 ) -> None:
-    """No working days configured (stands in for a Sunday): even an open session
-    stores nothing, and nobody should be chased for it."""
+    """No working days configured (stands in for a Sunday) and not clocked in:
+    nothing stored, and nobody should be chased for it."""
+    await _set_working_days(db, 0)
+
+    row = _for(await _devices(client, settings, seed), seed.report.id)
+    assert row["capture_window"] == "non_working_day"
+
+
+async def test_clocking_in_on_a_weekly_off_is_captured(
+    client: AsyncClient, db: AsyncSession, settings: Settings, seed: _Seed
+) -> None:
+    """The office opened on a weekly off: whoever clocks in is working, and the
+    fleet says so rather than calling it a day off."""
     await _set_working_days(db, 0)
     await _clock_in(db, seed.report.id)
 
     row = _for(await _devices(client, settings, seed), seed.report.id)
-    assert row["capture_window"] == "non_working_day"
+    assert row["capture_window"] == "capturing"
 
 
 async def test_each_device_carries_its_own_owner_verdict(

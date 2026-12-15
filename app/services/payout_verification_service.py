@@ -44,6 +44,7 @@ from cryptography.fernet import InvalidToken
 from app.core.config import Settings
 from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError, ValidationError
 from app.core.logging import get_logger
+from app.core.payout_account import payout_account
 from app.core.payout_file import (
     ParsedPayoutFile,
     ParsedPayoutRow,
@@ -288,7 +289,7 @@ class PayoutVerificationService:
         identities: list[Identity] = []
         for person in people:
             comp = comps.get(person.id)
-            account = self._account(comp.account_number_encrypted if comp else None)
+            account = self._account(payout_account(comp).number_encrypted if comp else None)
             identities.append(
                 Identity(person.id, person.employee_number, person.work_email, account)
             )
@@ -473,7 +474,9 @@ class PayoutVerificationService:
         comps = await self._compensation.get_for_employees(ids)
         tails: dict[uuid.UUID, str] = {}
         for employee_id, comp in comps.items():
-            tail = _last4(normalize_account_number(self._account(comp.account_number_encrypted)))
+            tail = _last4(
+                normalize_account_number(self._account(payout_account(comp).number_encrypted))
+            )
             if tail:
                 tails[employee_id] = tail
         return tails

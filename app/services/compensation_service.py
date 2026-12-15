@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import uuid
 
+from cryptography.fernet import InvalidToken
+
 from app.core.config import Settings
 from app.core.exceptions import AuthorizationError, NotFoundError
+from app.core.payout_account import effective_choice
 from app.core.pii_crypto import decrypt_pii, encrypt_pii
 from app.models.compensation import Compensation
 from app.models.employee import Employee
@@ -26,7 +29,12 @@ from app.repositories.audit import AuditRepository
 from app.repositories.compensation import CompensationRepository
 from app.repositories.employee import EmployeeRepository
 from app.schemas.auth import CurrentUser
-from app.schemas.compensation import BankDetailsWrite, CompensationRead, CompensationWrite
+from app.schemas.compensation import (
+    BankDetailsWrite,
+    CompensationRead,
+    CompensationWrite,
+    PayrollAccountWrite,
+)
 from app.services.circle_ownership import circle_edit_url, refuse_circle_owned_changes
 
 
@@ -59,11 +67,34 @@ class CompensationService:
             return None
         return decrypt_pii(self._settings, record.account_number_encrypted)
 
+    def _personal_number(self, record: Compensation) -> str | None:
+        """The synced personal account, or None if absent or unreadable (a
+        rotated key). Unreadable is not worth failing the whole page over:
+        the next Circle sync writes it again."""
+        if not record.personal_account_number_encrypted:
+            return None
+        try:
+            return decrypt_pii(self._settings, record.personal_account_number_encrypted)
+        except InvalidToken:
+            return None
+
     def _to_read(self, record: Compensation, employee: Employee) -> CompensationRead:
-        """Decrypt the account number for the authorized viewer, then serialize."""
+        """Decrypt the account numbers for the authorized viewer, then serialize."""
         circle_url = circle_edit_url(self._settings, employee) if employee.circle_linked else None
-        return CompensationRead.from_model(
+        read = CompensationRead.from_model(
             record, self._account_number(record), circle_url=circle_url
+        )
+        personal = self._personal_number(record)
+        return read.model_copy(
+            update={
+                "personal_bank_name": record.personal_bank_name,
+                "personal_account_number": personal,
+                "personal_ifsc_code": record.personal_ifsc_code,
+                "personal_synced_at": record.personal_synced_at,
+                "salary_account_created": record.salary_account_created,
+                "payroll_account": record.payroll_account,
+                "payroll_account_effective": effective_choice(record),
+            }
         )
 
     async def _active_employee(self, employee_id: uuid.UUID) -> Employee:
@@ -143,6 +174,25 @@ class CompensationService:
             actor=str(caller.employee_id),
             action="compensation.bank.update",
             target=f"employee:{employee_id}",
+        )
+        return self._to_read(record, employee)
+
+    async def set_payroll_account(
+        self, caller: CurrentUser, employee_id: uuid.UUID, data: PayrollAccountWrite
+    ) -> CompensationRead:
+        """Choose which account payroll pays into. HR/Admin only: it decides
+        where someone's salary lands, so the person cannot redirect it."""
+        if not _can_manage(caller):
+            raise AuthorizationError()
+        employee = await self._active_employee(employee_id)
+        record = await self._compensation.set_payroll_account(
+            employee_id, data.payroll_account, caller.employee_id
+        )
+        choice = data.payroll_account.value if data.payroll_account else "automatic"
+        await self._audit.append(
+            actor=str(caller.employee_id),
+            action="compensation.payroll_account",
+            target=f"employee:{employee_id}:{choice}",
         )
         return self._to_read(record, employee)
 

@@ -13,7 +13,12 @@ from fastapi import APIRouter
 
 from app.core.deps import CircleImportServiceDep, CompensationServiceDep, CurrentUserDep
 from app.schemas.circle import CompensationPrefill
-from app.schemas.compensation import BankDetailsWrite, CompensationRead, CompensationWrite
+from app.schemas.compensation import (
+    BankDetailsWrite,
+    CompensationRead,
+    CompensationWrite,
+    PayrollAccountWrite,
+)
 
 router = APIRouter(prefix="/employees", tags=["compensation"])
 
@@ -46,6 +51,18 @@ async def set_bank_details(
 ) -> CompensationRead:
     """Set salary-disbursal bank details — the person themselves or HR/Admin."""
     return await service.set_bank(caller, employee_id, payload)
+
+
+@router.put("/{employee_id}/compensation/payroll-account", response_model=CompensationRead)
+async def set_payroll_account(
+    employee_id: uuid.UUID,
+    payload: PayrollAccountWrite,
+    caller: CurrentUserDep,
+    service: CompensationServiceDep,
+) -> CompensationRead:
+    """HR/Admin: which account salary is paid into (salary, personal, or None
+    for automatic)."""
+    return await service.set_payroll_account(caller, employee_id, payload)
 
 
 @router.get("/{employee_id}/compensation/circle-prefill", response_model=CompensationPrefill)

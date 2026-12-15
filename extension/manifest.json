@@ -4,7 +4,7 @@
   "name": "Avora",
   "short_name": "Avora",
   "description": "Ask for time with the CEO, track your requests, and let Avora work in this browser when you turn it on.",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "permissions": [
     "storage",
     "alarms",

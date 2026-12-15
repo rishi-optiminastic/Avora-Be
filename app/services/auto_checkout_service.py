@@ -6,7 +6,8 @@ configured hour and a buffer past the org's work-end), this finds open sessions
 whose PC went quiet AFTER the office window closed, stamps the clock-out at that
 last-activity time (≈ when the PC turned off), marks it `clock_out_source="auto"`
 and emails the person. Prior-day sessions still open are always closed, at the
-work-end unless the machine was still running past it.
+work-end unless the machine was still running past it. People HR has
+switched auto-checkout off for (`Employee.auto_checkout_exempt`) are skipped.
 
 Activity is only ever used as evidence that someone FINISHED. Silence is not:
 an agent that dies at 09:31 looks identical to a machine switched off, so a
@@ -77,8 +78,15 @@ class AutoCheckoutService:
             spec.work_end_minute + self._settings.auto_checkout_after_work_end_minutes,
         )
 
+        # People HR switched auto-checkout off for: their sessions stay open
+        # until they (or HR) close them, however late it gets.
+        people = await self._employees.get_many(list({s.employee_id for s in open_sessions}))
+        exempt = {i for i, e in people.items() if e.auto_checkout_exempt}
+
         closed = 0
         for session in open_sessions:
+            if session.employee_id in exempt:
+                continue
             checkout = await self._checkout_time(
                 session, tz, today, now, now_minute, spec.work_end_minute, trigger_minute
             )

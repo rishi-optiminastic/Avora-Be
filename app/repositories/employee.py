@@ -721,6 +721,12 @@ class EmployeeRepository:
         await self._session.flush()
         return employee
 
+    async def set_auto_checkout_exempt(self, employee: Employee, exempt: bool) -> Employee:
+        """Leave one person out of (or put them back into) auto-checkout."""
+        employee.auto_checkout_exempt = exempt
+        await self._session.flush()
+        return employee
+
     async def set_location_check_exempt(self, employee: Employee, exempt: bool) -> Employee:
         """Admin-only: exempt an employee from the clock-in office geofence."""
         employee.location_check_exempt = exempt

@@ -622,6 +622,24 @@ class EmployeeService:
         )
         return updated
 
+    async def set_auto_checkout_exempt(
+        self, caller: CurrentUser, target_id: uuid.UUID, exempt: bool
+    ) -> Employee:
+        # Attendance policy for one person, like the geofence exemption: HR owns
+        # attendance across the org, so HR may set it as well as admins. Audited.
+        if caller.role not in (Role.ADMIN, Role.HR):
+            raise AuthorizationError()
+        employee = await self._employees.get(target_id)
+        if employee is None:
+            raise NotFoundError()
+        updated = await self._employees.set_auto_checkout_exempt(employee, exempt)
+        await self._audit.append(
+            actor=str(caller.employee_id),
+            action="employee.auto_checkout_exempt_change",
+            target=f"employee:{target_id}:{exempt}",
+        )
+        return updated
+
     async def set_location_check_exempt(
         self, caller: CurrentUser, target_id: uuid.UUID, exempt: bool
     ) -> Employee:

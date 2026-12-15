@@ -13,7 +13,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.models.compensation import AccountType, Compensation, PayPeriod
+from app.models.compensation import AccountType, Compensation, PayPeriod, PayrollAccount
 from app.schemas.common import ORMModel
 
 _IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
@@ -97,6 +97,17 @@ class CompensationRead(ORMModel):
     # editable in Avora (the corporate salary account, not Circle's personal one).
     circle_managed: bool = False
     circle_url: str | None = None
+    # The personal account from Circle (decrypted for the same viewers as the
+    # salary account), and which of the two payroll pays into.
+    personal_bank_name: str | None = None
+    personal_account_number: str | None = None
+    personal_ifsc_code: str | None = None
+    personal_synced_at: datetime | None = None
+    salary_account_created: bool | None = None
+    # HR's explicit choice, or None for automatic.
+    payroll_account: PayrollAccount | None = None
+    # What payroll actually uses right now, automatic included.
+    payroll_account_effective: PayrollAccount = PayrollAccount.SALARY
 
     @classmethod
     def from_model(
@@ -123,3 +134,10 @@ class CompensationRead(ORMModel):
             circle_managed=circle_url is not None,
             circle_url=circle_url,
         )
+
+
+class PayrollAccountWrite(BaseModel):
+    """HR picks which account salary goes into. None = automatic (the salary
+    account once it exists, the personal one until then)."""
+
+    payroll_account: PayrollAccount | None = None

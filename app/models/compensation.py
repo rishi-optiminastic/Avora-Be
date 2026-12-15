@@ -10,10 +10,19 @@ units (e.g. cents) to avoid floating-point money.
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 
-from sqlalchemy import BigInteger, Date, ForeignKey, String, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -27,6 +36,16 @@ class PayPeriod(StrEnum):
 class AccountType(StrEnum):
     SAVINGS = "savings"
     CURRENT = "current"
+
+
+class PayrollAccount(StrEnum):
+    """Which of a person's two accounts salary is paid into."""
+
+    #: The company salary account HR sets up (Kotak). Held in the plain
+    #: `account_*` / `bank_name` / `ifsc_code` columns, as it always was.
+    SALARY = "salary"
+    #: The personal account the person gave Circle, synced into `personal_*`.
+    PERSONAL = "personal"
 
 
 class Compensation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -64,6 +83,31 @@ class Compensation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # How salary is paid, for the payroll register (e.g. "Direct Deposit",
     # "Manual Bank Transfer"). Free-form; HR-set. Defaults to a bank transfer.
     payment_mode: Mapped[str] = mapped_column(String(64), default="Bank Transfer")
+
+    # The person's PERSONAL account, synced from Circle. Kept apart from the
+    # salary account above, which the sync never touches: syncing straight
+    # into those columns once overwrote corporate accounts with personal ones.
+    personal_bank_name: Mapped[str | None] = mapped_column(String(128), default=None)
+    personal_account_number_encrypted: Mapped[str | None] = mapped_column(String(512), default=None)
+    personal_ifsc_code: Mapped[str | None] = mapped_column(String(16), default=None)
+    personal_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    # Whether Circle says the company salary account has been opened. None =
+    # Circle has no onboarding record to say.
+    salary_account_created: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    # HR's choice of account for payroll. None = automatic: the salary account
+    # once it has a number, the personal one until then. Stored as text, not a
+    # Postgres enum, so adding it never needs a per-workspace type.
+    payroll_account: Mapped[PayrollAccount | None] = mapped_column(
+        Enum(
+            PayrollAccount,
+            native_enum=False,
+            length=16,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        default=None,
+    )
 
     # Who last set it — audit trail at a glance (full trail in the audit log).
     updated_by: Mapped[uuid.UUID | None] = mapped_column(

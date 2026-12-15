@@ -46,3 +46,9 @@ class LocationExemptUpdate(BaseModel):
     """Admin-only: exempt one employee from the clock-in geofence."""
 
     location_check_exempt: bool
+
+
+class AutoCheckoutExemptUpdate(BaseModel):
+    """HR/Admin: switch auto-checkout off (True) or back on (False) for one person."""
+
+    auto_checkout_exempt: bool
