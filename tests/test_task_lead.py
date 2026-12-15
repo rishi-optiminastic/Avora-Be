@@ -198,3 +198,44 @@ async def test_a_task_lead_adds_anyone_on_staff_to_their_task(
         headers=h,
     )
     assert res.status_code in (200, 201), res.text
+
+
+async def test_involving_me_holds_only_work_you_are_part_of(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    """What another workspace adds to the combined task list. An admin sees
+    every task, so without this filter they would pull in the whole workspace."""
+    admin = auth_headers(settings, seed.admin)
+    await client.post("/api/v1/tasks", json=_task(seed.admin, "Given to me"), headers=admin)
+    await client.post(
+        "/api/v1/tasks",
+        json=_task(seed.report, "I handed it out"),
+        headers=admin,
+    )
+    await client.post(
+        "/api/v1/tasks",
+        json=_task(seed.report, "Not mine at all"),
+        headers=auth_headers(settings, seed.manager),
+    )
+
+    res = await client.get("/api/v1/tasks?involving_me=true&size=100", headers=admin)
+
+    assert res.status_code == 200, res.text
+    assert sorted(t["title"] for t in res.json()["items"]) == ["Given to me", "I handed it out"]
+    # Without the filter the admin still sees everything, as before.
+    everything = await client.get("/api/v1/tasks?size=100", headers=admin)
+    assert "Not mine at all" in [t["title"] for t in everything.json()["items"]]
+
+
+async def test_involving_me_never_widens_what_you_can_see(
+    client: AsyncClient, settings: Settings, seed: _Seed
+) -> None:
+    await client.post(
+        "/api/v1/tasks",
+        json=_task(seed.report, "Between others"),
+        headers=auth_headers(settings, seed.manager),
+    )
+    res = await client.get(
+        "/api/v1/tasks?involving_me=true&size=100", headers=auth_headers(settings, seed.outsider)
+    )
+    assert res.json()["items"] == []

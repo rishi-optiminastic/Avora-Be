@@ -52,6 +52,9 @@ async def list_tasks(
     target_id: Annotated[uuid.UUID | None, Query()] = None,
     # Only tasks the caller handed out: the follow-up view across workspaces.
     assigned_by_me: Annotated[bool, Query()] = False,
+    # Only tasks the caller is personally part of (assignee, assigner or
+    # collaborator): what another workspace contributes to the combined list.
+    involving_me: Annotated[bool, Query()] = False,
 ) -> Page[TaskRead]:
     offset = (page - 1) * size
     items, total = await service.list_for_caller(
@@ -63,6 +66,7 @@ async def list_tasks(
         assignee_id=assignee_id,
         target_id=target_id,
         assigned_by_me=assigned_by_me,
+        involving_me=involving_me,
     )
     return Page[TaskRead](
         items=[TaskRead.model_validate(t) for t in items],

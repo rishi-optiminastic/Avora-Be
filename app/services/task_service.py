@@ -194,6 +194,7 @@ class TaskService:
         assignee_id: uuid.UUID | None = None,
         target_id: uuid.UUID | None = None,
         assigned_by_me: bool = False,
+        involving_me: bool = False,
     ) -> tuple[Sequence[Task], int]:
         return await self._tasks.list_for_scope(
             caller,
@@ -204,6 +205,7 @@ class TaskService:
             assignee_id=assignee_id,
             target_id=target_id,
             assigned_by=caller.employee_id if assigned_by_me else None,
+            involving=caller.employee_id if involving_me else None,
         )
 
     async def my_overdue(self, caller: CurrentUser, now: datetime) -> Sequence[Task]:

@@ -236,6 +236,7 @@ class TaskRepository:
         assignee_id: uuid.UUID | None = None,
         target_id: uuid.UUID | None = None,
         assigned_by: uuid.UUID | None = None,
+        involving: uuid.UUID | None = None,
     ) -> tuple[Sequence[Task], int]:
         stmt = select(Task)
         clause = self._scope_clause(caller)
@@ -253,6 +254,19 @@ class TaskRepository:
             stmt = stmt.where(Task.assignee_id == assignee_id)
         if assigned_by is not None:
             stmt = stmt.where(Task.assigned_by_id == assigned_by)
+        if involving is not None:
+            # Work this person is personally part of - theirs to do, handed out
+            # by them, or shared with them - not everything their role can see.
+            # Narrows the scope clause above; never widens it.
+            stmt = stmt.where(
+                (Task.assignee_id == involving)
+                | (Task.assigned_by_id == involving)
+                | Task.id.in_(
+                    select(TaskCollaborator.task_id).where(
+                        TaskCollaborator.employee_id == involving
+                    )
+                )
+            )
 
         total = await self._session.scalar(select(func.count()).select_from(stmt.subquery()))
         rows = await self._session.execute(
