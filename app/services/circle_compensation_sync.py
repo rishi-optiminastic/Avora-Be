@@ -4,10 +4,12 @@ Circle wins for pay: HR edits it only in Circle, and payroll runs off the copy
 kept here. Only the fields Circle owns are written (CTC, currency, period,
 PF); the target bonus and note stay Avora's.
 
-Bank: Circle holds the person's PERSONAL account, Avora the company salary
-account. The personal one is copied into its own `personal_*` columns, with
-Circle's "salary account created" flag; the salary account is never written
-here (`CIRCLE_BANK_FIELDS` enforces it). Payroll picks between the two - see
+Bank: Circle's `bank` block is the person's PERSONAL account, copied into its
+own `personal_*` columns with the "salary account created" flag
+(`CIRCLE_BANK_FIELDS`). The company salary account is written only from
+Circle's separate `salary_account` block, HR's entry on the onboarding card,
+and only when it is complete and valid (`CIRCLE_SALARY_ACCOUNT_FIELDS`); a
+personal account can never land in the salary columns. Payroll picks between the two - see
 `app/core/payout_account.py`. Rules:
 
 - A value Circle has replaces Avora's.
@@ -38,6 +40,7 @@ from app.models.employee import Employee
 from app.repositories.audit import AuditRepository
 from app.repositories.compensation import (
     CIRCLE_BANK_FIELDS,
+    CIRCLE_SALARY_ACCOUNT_FIELDS,
     CircleValue,
     CompensationRepository,
 )
@@ -82,6 +85,29 @@ def personal_bank_values(data: dict[str, Any]) -> dict[str, CircleValue]:
     }
 
 
+def salary_account_values(data: dict[str, Any]) -> dict[str, str] | None:
+    """The company salary account HR entered in Circle, cleaned - or None
+    unless it is complete and valid. All or nothing: half an account (a number
+    without its IFSC) must never be mixed into the one Avora already holds."""
+    raw = data.get("salary_account")
+    if not isinstance(raw, dict):
+        return None
+    number = "".join(str(raw.get("account_number") or "").split())
+    ifsc = str(raw.get("ifsc_code") or "").strip().upper()
+    holder = str(raw.get("holder_name") or "").strip()[:128]
+    bank = str(raw.get("bank_name") or "").strip()[:128]
+    if not (number.isdigit() and 6 <= len(number) <= 20 and _IFSC.match(ifsc)):
+        return None
+    if not holder or not bank:
+        return None
+    return {
+        "account_holder_name": holder,
+        "bank_name": bank,
+        "account_number": number,
+        "ifsc_code": ifsc,
+    }
+
+
 class CircleCompensationSync:
     def __init__(
         self,
@@ -112,15 +138,20 @@ class CircleCompensationSync:
                 extra={"employee": str(employee.id), "fields": sorted(kept)},
             )
         changes.update(await self._personal_bank_changes(record, data))
+        changes.update(self._salary_account_changes(record, data))
         if not changes:
             return []
-        pay = {k: v for k, v in changes.items() if k not in CIRCLE_BANK_FIELDS}
+        own = CIRCLE_BANK_FIELDS | CIRCLE_SALARY_ACCOUNT_FIELDS
+        pay = {k: v for k, v in changes.items() if k not in own}
         bank = {k: v for k, v in changes.items() if k in CIRCLE_BANK_FIELDS}
+        salary = {k: v for k, v in changes.items() if k in CIRCLE_SALARY_ACCOUNT_FIELDS}
         if pay:
             await self._compensation.apply_circle(employee.id, pay)
         if bank:
             bank["personal_synced_at"] = datetime.now(UTC)
             await self._compensation.apply_circle_bank(employee.id, bank)
+        if salary:
+            await self._compensation.apply_circle_salary_account(employee.id, salary)
         # Field NAMES only in the audit trail, never an account number.
         changed = sorted(changes)
         await self._audit.append(
@@ -149,6 +180,32 @@ class CircleCompensationSync:
         if isinstance(number, str) and number != self._current_personal_number(record):
             changes["personal_account_number_encrypted"] = encrypt_pii(self._settings, number)
         return changes
+
+    def _salary_account_changes(
+        self, record: Compensation | None, data: dict[str, Any]
+    ) -> dict[str, CircleValue]:
+        """The salary-account columns Circle's copy changes. Nothing when Circle
+        has no complete account: the accounts HR loaded into Avora stay."""
+        incoming = salary_account_values(data)
+        if incoming is None:
+            return {}
+        changes: dict[str, CircleValue] = {}
+        for field in ("account_holder_name", "bank_name", "ifsc_code"):
+            if incoming[field] != self._current(record, field):
+                changes[field] = incoming[field]
+        if incoming["account_number"] != self._current_salary_number(record):
+            changes["account_number_encrypted"] = encrypt_pii(
+                self._settings, incoming["account_number"]
+            )
+        return changes
+
+    def _current_salary_number(self, record: Compensation | None) -> str | None:
+        if record is None or not record.account_number_encrypted:
+            return None
+        try:
+            return decrypt_pii(self._settings, record.account_number_encrypted)
+        except InvalidToken:
+            return None
 
     def _current_personal_number(self, record: Compensation | None) -> str | None:
         if record is None or not record.personal_account_number_encrypted:

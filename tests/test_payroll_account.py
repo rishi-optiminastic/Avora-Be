@@ -140,3 +140,67 @@ async def test_the_person_cannot_redirect_their_own_salary(
 async def test_choosing_needs_a_signed_in_caller(client: AsyncClient, seed: _Seed) -> None:
     res = await client.put(_url(seed), json={"payroll_account": "personal"})
     assert res.status_code == 401
+
+
+# --- the salary account HR enters in Circle ---------------------------------------------------
+
+_KOTAK = {
+    "holder_name": "Asha Rao",
+    "bank_name": "Kotak Mahindra Bank",
+    "account_number": "5512345678",
+    "ifsc_code": "KKBK0000958",
+}
+
+
+async def test_salary_account_from_circle_becomes_the_salary_account(
+    scheduler: Scheduler, seed: _Seed, db: AsyncSession, settings: Settings
+) -> None:
+    module, fake = scheduler
+    await _seed_pay(db, settings, seed.report.id)
+    fake.compensation = _circle_pay(salary_account=_KOTAK, salary_account_created=True)
+
+    changed = await module.sync_records_for(seed.report.id)
+
+    assert "account_number_encrypted" in changed
+    comp = await _comp(db, seed.report.id)
+    assert comp is not None
+    assert (comp.account_holder_name, comp.bank_name, comp.ifsc_code) == (
+        "Asha Rao",
+        "Kotak Mahindra Bank",
+        "KKBK0000958",
+    )
+    assert decrypt_pii(settings, comp.account_number_encrypted or "") == "5512345678"
+    # The personal account is still the personal one, not mixed in.
+    assert decrypt_pii(settings, comp.personal_account_number_encrypted or "") == _ACCOUNT
+    # Automatic now pays into the new salary account.
+    assert payout_account(comp).source is PayrollAccount.SALARY
+    assert await module.sync_records_for(seed.report.id) == []
+
+
+async def test_no_salary_account_in_circle_leaves_avoras_alone(
+    scheduler: Scheduler, seed: _Seed, db: AsyncSession, settings: Settings
+) -> None:
+    """The accounts HR loaded in Avora stay for everyone Circle has none for."""
+    module, fake = scheduler
+    await _seed_pay(db, settings, seed.report.id)
+    fake.compensation = _circle_pay(salary_account=None)
+
+    await module.sync_records_for(seed.report.id)
+
+    comp = await _comp(db, seed.report.id)
+    assert comp is not None and comp.bank_name == "Old Bank"
+    assert decrypt_pii(settings, comp.account_number_encrypted or "") == "999999999"
+
+
+async def test_half_a_salary_account_is_never_mixed_in(
+    scheduler: Scheduler, seed: _Seed, db: AsyncSession, settings: Settings
+) -> None:
+    module, fake = scheduler
+    await _seed_pay(db, settings, seed.report.id)
+    fake.compensation = _circle_pay(salary_account={**_KOTAK, "ifsc_code": "BAD"})
+
+    await module.sync_records_for(seed.report.id)
+
+    comp = await _comp(db, seed.report.id)
+    assert comp is not None and comp.ifsc_code == "SBIN0000001"
+    assert decrypt_pii(settings, comp.account_number_encrypted or "") == "999999999"

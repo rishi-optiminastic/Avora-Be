@@ -35,6 +35,14 @@ CIRCLE_BANK_FIELDS = frozenset(
     }
 )
 
+#: The company salary account, as HR entered it on Circle's onboarding card.
+#: Written only when Circle sends a complete, valid account (see
+#: `salary_account_values`), so the accounts HR loaded in Avora stay put for
+#: everyone Circle has no salary account for.
+CIRCLE_SALARY_ACCOUNT_FIELDS = frozenset(
+    {"account_holder_name", "bank_name", "account_number_encrypted", "ifsc_code"}
+)
+
 CIRCLE_OWNED_FIELDS = frozenset(
     {
         "amount_minor",
@@ -157,5 +165,22 @@ class CompensationRepository:
             self._session.add(record)
         record.payroll_account = choice
         record.updated_by = updated_by
+        await self._session.flush()
+        return record
+
+    async def apply_circle_salary_account(
+        self, employee_id: uuid.UUID, fields: Mapping[str, object]
+    ) -> Compensation:
+        """Set the salary account from Circle (get-or-create). Anything outside
+        `CIRCLE_SALARY_ACCOUNT_FIELDS` is ignored, so pay and the personal
+        account can never be written through here."""
+        record = await self.get_for_employee(employee_id)
+        if record is None:
+            record = Compensation(employee_id=employee_id)
+            self._session.add(record)
+        for key, value in fields.items():
+            if key in CIRCLE_SALARY_ACCOUNT_FIELDS:
+                setattr(record, key, value)
+        record.updated_by = None
         await self._session.flush()
         return record
